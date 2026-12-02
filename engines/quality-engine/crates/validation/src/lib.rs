@@ -229,19 +229,21 @@ mod tests {
         f.insert("issuance_date".into(), Value::String("2024-03-01".into()));
         f.insert("latitude".into(), Value::String("120".into()));
         let v = validate(&record(f), "rules-1");
-        assert!(v
-            .iter()
-            .any(|x| x.rule_id == "date.issue_before_application"
-                && x.field.as_deref() == Some("issuance_date")));
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "date.issue_before_application"
+                    && x.field.as_deref() == Some("issuance_date"))
+        );
         assert!(v.iter().any(|x| x.rule_id == "geo.latitude_range"));
     }
     #[test]
     fn missing_permit_number_is_warning_not_silent() {
         let v = validate(&record(BTreeMap::new()), "r1");
-        assert!(v
-            .iter()
-            .any(|x| x.rule_id == "identity.permit_number_missing"
-                && x.severity == Severity::Warning));
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "identity.permit_number_missing"
+                    && x.severity == Severity::Warning)
+        );
     }
     #[test]
     fn policy_can_disable_or_adjust_a_rule_without_custom_code() {

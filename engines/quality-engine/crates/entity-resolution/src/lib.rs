@@ -116,11 +116,7 @@ fn levenshtein(a: &str, b: &str) -> usize {
     *prev.last().unwrap_or(&0)
 }
 fn proximity(a: Option<&str>, b: Option<&str>) -> f64 {
-    if a.is_some() && a == b {
-        1.0
-    } else {
-        0.0
-    }
+    if a.is_some() && a == b { 1.0 } else { 0.0 }
 }
 fn geo_proximity(a: &CanonicalPermit, b: &CanonicalPermit) -> f64 {
     let coordinate = |r: &CanonicalPermit, k: &str| r.fields.get(k)?.as_str()?.parse::<f64>().ok();
