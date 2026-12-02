@@ -1,0 +1,5 @@
+# Schema evolution
+
+`permit-schema-drift` compares versioned field snapshots and emits field-level added, removed, type, nullability, and requiredness changes. Removals and type changes are breaking; nullable additive fields are compatible; newly required/non-null fields are potentially breaking.
+
+The quality-engine exposes `POST /v1/schema/diff`. Ingestion runs persist provider metadata snapshots in PostgreSQL. The authenticated operational API lists the newest 200 stored snapshots and compares the latest two snapshots per source when both expose parseable fields. Socrata, ArcGIS REST and CARTO field details are parsed; CKAN package metadata does not currently contain the DataStore field schema, so its field-level comparison is reported as unavailable. The live browser connection check remains time-stamped browser-local data and does not write a snapshot. Snapshot comparison does not yet trigger schema incidents, assess mapping impact, or provide approvals. See the [operational API](operational-api-openapi.yaml).

@@ -1,55 +1,96 @@
-# Project Title
+# PermitSignal
 
-[![GitHub license](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE) [![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](./CONTRIBUTING.md)
+**Trust every record.** PermitSignal is an operational workbench for municipal building permit data reliability.
 
-One-line description of what this project does and who it's for.
+![PermitSignal Data Reliability Overview](docs/screenshots/overview.png)
 
-## Features
+## What it solves
 
-- Feature one
-- Feature two
-- Feature three
+Municipal building permit datasets are published across heterogeneous open-data platforms (Socrata, ArcGIS REST, CARTO, and CKAN) with differing schemas, coordinate conventions, and update cadences. PermitSignal provides a single operational pipeline and workbench to check upstream availability, ingest bounded snapshots with raw artifact provenance, normalize and validate records through a deterministic quality engine, score record confidence, and inspect spatial and field-level reliability.
 
-## Getting Started
+## Workbench gallery
 
-### Prerequisites
+### Geographic coverage & spatial aggregates
 
-List anything the user needs to have installed before they can use this project.
+Low-zoom views use bounded PostGIS spatial aggregates (`135 / 136` verified locations in the Chicago sample) rendered with MapLibre GL JS over OpenStreetMap tiles.
 
-### Installation
+![PermitSignal Geographic Coverage](docs/screenshots/geographic-coverage.png)
 
-```bash
-# Clone the repository
-git clone https://github.com/username/repo-name.git
-cd repo-name
+### Permit explorer & privacy-limited summaries
 
-# Install dependencies
-# add your install command here
+Browse stored canonical permit summaries, filter by permit number, municipality, or source, and stream matching privacy-limited summaries to CSV without loading the full dataset into browser memory.
+
+![PermitSignal Permit Explorer](docs/screenshots/permit-explorer.png)
+
+### Record lineage & raw capture provenance
+
+Trace any canonical record back to its raw S3-compatible object key, byte length, SHA-256 digest, field-level transformations, and stored validation findings without exposing raw municipal payloads.
+
+![PermitSignal Data Lineage](docs/screenshots/data-lineage.png)
+
+### Data quality & validation findings
+
+Inspect stored rule violations by severity across canonical records.
+
+![PermitSignal Data Quality](docs/screenshots/data-quality.png)
+
+## Current capabilities
+
+PermitSignal includes six municipal source definitions, live metadata checks for Socrata, ArcGIS REST, CARTO, and CKAN, bounded Go ingestion and worker workflows, a Rust normalization/validation/confidence engine, PostgreSQL with PostGIS, an authenticated Go operations API, and a Python/Polars/DuckDB analytical publisher.
+
+- **Authenticated operations API**: Enforces four roles (`administrator`, `data_engineer`, `quality_reviewer`, `read_only_analyst`), database-backed opaque sessions, mutation-origin checks, and audit events.
+- **Bounded ingestion & replay**: Stores raw provider pages in local S3-compatible storage (SeaweedFS), normalizes records, persists quality findings and field provenance, tracks runs, and advances per-source checkpoints transactionally. Operators can replay stored pages with length and SHA-256 verification.
+- **Operational web workbench**: Provides source checks, schema history, pipeline run history, permit summaries with streaming CSV export, quality and confidence views, duplicate review, record lineage, incidents, reports, and geographic coverage.
+- **Analytical publishing**: Exports consistent snapshots from PostgreSQL into partitioned Zstandard Parquet and DuckDB summaries with SHA-256 manifests.
+
+Local Compose startup, migrations, bounded Chicago ingestion and replay, API-queued worker execution, cancellation, live 6-source metadata checks, and Parquet publication have been exercised. The local database contains a small bounded Chicago sample; it does not represent broad coverage across the six configured datasets.
+
+## Scope and limitations
+
+Municipal boundary checks are unavailable because reviewed boundary datasets are not configured. No source-specific incremental cursor has been verified. Data retention and deletion workflows, raw object reconciliation, field-level redaction, deployment to Cloudflare R2, distributed tracing, full Prometheus/Grafana dashboards, an offline demonstration dataset, source editing, source reliability history, analytical query endpoints, advanced PDF/Parquet reports, and several workspace workflows are outside the current implementation. The interface does not merge duplicate records. Confidence is a versioned data-quality score, not a calibrated probability, and historical score snapshots are not available. Alert delivery and incidents beyond worker failures are not implemented. See [architecture](docs/architecture.md), [source terms and data handling](docs/data-sources.md), [geographic coverage](docs/geographic-coverage.md), and [security status](docs/security.md).
+
+## Run locally
+
+Requires Docker Compose, Node.js/pnpm, Go, Rust, and `uv` for the full local stack. Package versions are resolved by package managers and lockfiles are committed.
+
+```sh
+cp .env.example .env
+make setup
+make dev
+make migrate
+make seed
 ```
 
-### Usage
+`make dev` starts PostGIS, SeaweedFS S3, the Rust service, and the Go API in Compose, builds the web app, and runs its production server on the host so read-only source checks can use the host's network. It prints the selected local URL, starting at port 3000 and choosing another available port when needed. Direct `docker compose up` also includes the web container, but host-run Next.js is the supported route for live upstream checks.
 
-```bash
-# Add your run command here
-```
+Sign in with one of the four accounts configured by the `PERMITSIGNAL_*_PASSWORD` variables in `.env`; the checked-in values are local examples only. Replace them and enable secure cookies before any deployment.
 
-## Contributing
+### Ingestion, worker, analytics, and tests
 
-We'd love to accept your patches and contributions to this project. There are just a few guidelines you need to follow.
+In one shell, run `make worker` to start the PostgreSQL-leased worker on the host; in another, use the source inspector to choose a bounded snapshot, full refresh, or cursor backfill.
 
-### [Code of Conduct](./CODE_OF_CONDUCT.md)
+- **Direct bounded snapshot**:
+  ```sh
+  make ingest SOURCE_ID=chicago-building-permits MAX_PAGES=1 PAGE_SIZE=100
+  ```
+- **Isolated full traversal**:
+  ```sh
+  MODE=full_refresh make ingest SOURCE_ID=chicago-building-permits
+  ```
+- **Resumable provider-cursor backfill**:
+  ```sh
+  MODE=backfill START_CURSOR=100 BACKFILL_KEY=historical-1 make ingest SOURCE_ID=chicago-building-permits
+  ```
 
-This project follows the [Contributor Covenant](https://www.contributor-covenant.org/) as its Code of Conduct, and we expect all project participants to adhere to it. Kindly read the [full guide](./CODE_OF_CONDUCT.md) to understand what actions will not be tolerated.
+The backfill key is stable across retries; an omitted key is deterministically derived from cursor and bounds. A full refresh never infers deletion from missing rows. Host execution preserves municipal network access while PostGIS, S3 storage, API, and Rust engine remain local. A source without a verified stable record identity is refused.
 
-### [Contributing Guide](./CONTRIBUTING.md)
+- **Publish local Parquet & DuckDB snapshot**: `make analytics`
+- **Run Go, Python, Rust tests & Next.js build**: `make test`
+- **Build all services**: `make build`
 
-Read our [contributing guide](./CONTRIBUTING.md) to learn about our development process, how to propose bug fixes and improvements, and how to build and test your changes to the project.
+## Source attribution and data use
 
-### Issues
-
-Feel free to submit issues and enhancement requests. Use the template provided when creating an issue to ensure your request is clear and actionable.
-
-See the open issues for a complete list of proposed features (and known issues).
+Source links and known terms are listed in [`configs/sources/registry.json`](configs/sources/registry.json) and [docs/data-sources.md](docs/data-sources.md). No municipal record extracts are included in this repository. Explicit ingestion stores original source pages locally; those pages may contain personal information. Review each publisher's terms and applicable privacy obligations before ingestion, retention, display, or redistribution.
 
 ## License & Custom Work
 
@@ -57,7 +98,7 @@ See the open issues for a complete list of proposed features (and known issues).
 [![Upwork](https://img.shields.io/badge/Upwork-Hire%20Me-14A800?style=flat&logo=upwork&logoColor=white)](https://www.upwork.com/freelancers/~01bbcf6edb91a8df5f)
 [![Contra](https://img.shields.io/badge/Contra-Hire%20Me-000000?style=flat)](https://contra.com/ranajahanzaib/)
 
-**License:** MIT, see [LICENSE](LICENSE). Free for personal, academic, and commercial use.
+**License:** MIT, see [LICENSE](LICENSE). Free for personal, academic, and commercial use. This project does not license municipal datasets or third-party map services. See [source terms](docs/data-sources.md).
 
 **Author:** Rana Jahanzaib
 

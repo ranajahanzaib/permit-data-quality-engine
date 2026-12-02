@@ -1,0 +1,510 @@
+openapi: 3.1.0
+info:
+  title: PermitSignal Operational API
+  version: 0.1.0
+  description: Session-authenticated operational API. Login is rate limited; session cookies are HttpOnly and SameSite=Strict. Mutation roles are enforced in the API and cookie-authenticated writes require an allowed Origin.
+servers:
+  - url: http://127.0.0.1:18180
+security:
+  - sessionCookie: []
+paths:
+  /healthz:
+    get:
+      security: []
+      summary: Check database connectivity
+      responses:
+        "200": { description: API and database are reachable }
+        "503": { description: Database unavailable }
+  /readyz:
+    get:
+      security: []
+      summary: Check API readiness
+      responses:
+        "200": { description: API is ready }
+        "503": { description: Database unavailable }
+  /metrics:
+    get:
+      security: []
+      summary: Read Prometheus text metrics
+      responses:
+        "200": { description: Process request counter }
+  /v1/auth/login:
+    post:
+      security: []
+      summary: Create an eight-hour authenticated session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, maxLength: 80 }
+                password: { type: string, maxLength: 1024, format: password }
+      responses:
+        "200":
+          {
+            description: Session cookie issued; response contains username,
+            role,
+            and expiry,
+          }
+        "400": { description: Invalid request }
+        "401": { description: Invalid username or password }
+        "429": { description: Login rate limit exceeded }
+  /v1/auth/logout:
+    post:
+      security: []
+      summary: Revoke the current session and expire its cookie
+      responses:
+        "204": { description: Session ended }
+  /v1/auth/me:
+    get:
+      summary: Read the current session principal
+      responses:
+        "200": { description: Current username, role, and session expiry }
+        "401": { description: Session missing or expired }
+  /v1/overview:
+    get:
+      summary: Read persisted source, permit, run, and confidence totals
+      responses:
+        "200":
+          description: Database snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sourceCount: { type: integer }
+                  canonicalRecordCount: { type: integer }
+                  runCount: { type: integer }
+                  succeededRunCount: { type: integer }
+                  partialRunCount: { type: integer }
+                  failedRunCount: { type: integer }
+                  averageConfidence:
+                    { type: [number, "null"], description: Score from 0 to 100 }
+                  latestRunAt: { type: [string, "null"], format: date-time }
+                  observedAt: { type: string, format: date-time }
+  /v1/runs:
+    get:
+      summary: List persisted ingestion run summaries
+      parameters:
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/cursor" }
+      responses:
+        "200": { description: Cursor-paginated run summaries }
+        "400": { description: Invalid limit or cursor }
+  /v1/runs/{runID}/replay:
+    post:
+      summary: Queue a bounded replay of a run's immutable raw pages
+      description: Creates a new raw_replay run linked to the original. Each object is length and SHA-256 checked before decoding; source checkpoints are not modified.
+      parameters:
+        - in: path
+          name: runID
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                maxPages:
+                  { type: integer, minimum: 1, maximum: 10000, default: 100 }
+      responses:
+        "202": { description: Replay job queued }
+        "400": { description: Invalid run identifier or replay bound }
+        "404": { description: Run not found or source disabled }
+        "409": { description: Source already has active ingestion }
+        "503": { description: Replay could not be queued }
+  /v1/permits:
+    get:
+      summary: List privacy-limited canonical permit summaries
+      parameters:
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/cursor" }
+        - in: query
+          name: q
+          schema: { type: string, maxLength: 100 }
+          description: Case-insensitive match on source, municipality, or permit number.
+      responses:
+        "200":
+          { description: Cursor-paginated summaries; raw records are excluded }
+        "400": { description: Invalid filter, limit, or cursor }
+  /v1/permits/export.csv:
+    get:
+      summary: Stream privacy-limited canonical permit summaries as CSV
+      description: Exports all matching stored summaries in a repeatable-read snapshot using keyset pagination. Search matches source, municipality, or permit number. Formula-like text cells are escaped; raw source payloads and personal fields are excluded.
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string, maxLength: 100 }
+          description: Case-insensitive match on source, municipality, or permit number.
+      responses:
+        "200":
+          description: CSV stream; X-Export-Record-Count reports the snapshot row count.
+          headers:
+            Content-Disposition: { schema: { type: string } }
+            X-Export-Record-Count: { schema: { type: integer } }
+          content:
+            text/csv:
+              schema: { type: string, format: binary }
+        "400": { description: Search filter is invalid }
+        "503": { description: Export query could not be started }
+  /v1/lineage/{sourceID}/{recordID}:
+    get:
+      summary: Trace one canonical record to mappings, findings, runs, and retained raw page metadata
+      description: Field provenance values and raw payload bytes are excluded. The raw object key and checksum are returned for integrity verification.
+      parameters:
+        - in: path
+          name: sourceID
+          required: true
+          schema: { type: string, maxLength: 128 }
+        - in: path
+          name: recordID
+          required: true
+          schema: { type: string, maxLength: 256 }
+      responses:
+        "200":
+          { description: Canonical record provenance and processing lineage }
+        "404": { description: Canonical record not found }
+        "503": { description: Lineage unavailable }
+  /v1/quality/summary:
+    get:
+      summary: Count stored validation findings by severity
+      responses:
+        "200": { description: Persisted violation counts }
+  /v1/reports/quality:
+    get:
+      summary: Generate a consistent current quality snapshot
+      description: Uses one read-only repeatable-read database snapshot. Contains source summaries, confidence coverage, severity counts, and run-state counts; no permit payloads, historical trend, or forecast.
+      responses:
+        "200":
+          { description: Current quality snapshot with generatedAt timestamp }
+        "503": { description: Quality report unavailable }
+  /v1/schemas:
+    get:
+      summary: List persisted provider schema snapshots
+      parameters:
+        - in: query
+          name: sourceId
+          schema: { type: string, maxLength: 128 }
+          description: Optional exact source filter.
+      responses:
+        "200":
+          {
+            description: Up to 200 newest snapshots with provider-parsed fields where supported; raw metadata payloads are excluded,
+          }
+        "503": { description: Schema history unavailable }
+  /v1/schemas/{sourceID}/diff:
+    get:
+      summary: Compare the two newest stored snapshots for one source
+      description: Reports deterministic field additions, removals, type changes, and nullability changes when both provider snapshots expose parseable field details. This is structural metadata comparison, not a guarantee of downstream compatibility.
+      parameters:
+        - in: path
+          name: sourceID
+          required: true
+          schema: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          {
+            description: Latest and previous snapshots with changes and a structural risk class,
+          }
+        "400": { description: Invalid source identifier }
+        "404": { description: No snapshots stored for source }
+        "503": { description: Schema comparison unavailable }
+  /v1/geography:
+    get:
+      summary: Read verified point coverage and privacy-limited map features
+      description: Only PostGIS points derived from normalized longitude/latitude values within WGS84 ranges are returned. Address and permit identifiers are excluded. Boundary validation is reported as unconfigured until reviewed jurisdiction polygons are installed.
+      parameters:
+        - in: query
+          name: sourceId
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: bbox
+          schema:
+            {
+              type: string,
+              pattern: '^-?\d+(\.\d+)?,-?\d+(\.\d+)?,-?\d+(\.\d+)?,-?\d+(\.\d+)?$',
+            }
+          description: Optional west,south,east,north viewport in WGS84 order.
+        - in: query
+          name: zoom
+          schema: { type: number, minimum: 0, maximum: 24, default: 0 }
+          description: At zoom levels through 10, return PostGIS grid-cell centroids and aggregate counts instead of individual records. Finer zoom levels return verified points.
+        - in: query
+          name: mode
+          schema:
+            {
+              type: string,
+              enum:
+                [
+                  record-density,
+                  confidence,
+                  category,
+                  validation-failures,
+                  coordinate-quality,
+                  source-coverage,
+                ],
+              default: record-density,
+            }
+          description: Category mode includes the most common stored category in each low-zoom spatial cell.
+      responses:
+        "200":
+          {
+            description: Aggregate coordinate quality by source and up to 5000 verified points or spatial cells; aggregated indicates the response representation,
+          }
+        "400": { description: Invalid source filter, bounding box, or zoom }
+        "503": { description: Geographic summary or points unavailable }
+  /v1/duplicates:
+    get:
+      summary: List persisted duplicate review candidates
+      parameters:
+        - in: query
+          name: status
+          schema:
+            {
+              type: string,
+              enum:
+                [
+                  pending,
+                  confirmed_duplicate,
+                  legitimate_revision,
+                  related_distinct,
+                  conflicting_representation,
+                  dismissed,
+                  all,
+                ],
+              default: pending,
+            }
+        - { $ref: "#/components/parameters/limit" }
+      responses:
+        "200":
+          {
+            description: Candidate pair summaries and blocking evidence; no raw payloads or full addresses,
+          }
+        "400": { description: Invalid status or limit }
+  /v1/duplicates/discover:
+    post:
+      summary: Discover deterministic review candidates from stored canonical permits
+      description: Uses matching permit numbers or parcel identifiers corroborated by an issuance date or category. Addresses alone are not used. Candidates are persisted for human review; no records are merged.
+      responses:
+        "200": { description: Number of candidate observations processed }
+        "403": { description: Data engineer or administrator role required }
+        "503": { description: Candidate discovery unavailable }
+  /v1/duplicates/{reviewID}:
+    patch:
+      summary: Record a human duplicate review decision
+      parameters:
+        - in: path
+          name: reviewID
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  {
+                    type: string,
+                    enum:
+                      [
+                        confirmed_duplicate,
+                        legitimate_revision,
+                        related_distinct,
+                        conflicting_representation,
+                        dismissed,
+                      ],
+                  }
+                notes: { type: string, maxLength: 2000 }
+      responses:
+        "200": { description: Updated review with actor and timestamp }
+        "403": { description: Quality reviewer or administrator role required }
+        "404": { description: Candidate not found }
+        "400": { description: Invalid decision }
+  /v1/sources/{sourceID}/sync:
+    post:
+      summary: Queue one bounded manual synchronization job
+      parameters:
+        - in: path
+          name: sourceID
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                maxPages:
+                  { type: integer, minimum: 1, maximum: 10000, default: 1 }
+                pageSize:
+                  { type: integer, minimum: 1, maximum: 1000, default: 100 }
+                mode:
+                  {
+                    type: string,
+                    enum: [snapshot, full_refresh, backfill],
+                    default: snapshot,
+                  }
+                startCursor:
+                  {
+                    type: string,
+                    maxLength: 1024,
+                    description: Required for cursor-based backfill,
+                  }
+                backfillKey:
+                  {
+                    type: string,
+                    maxLength: 64,
+                    description: Stable checkpoint namespace for resuming a backfill,
+                  }
+      responses:
+        "202": { description: New job queued }
+        "200": { description: Existing active source job returned }
+        "404": { description: Source not found }
+        "409":
+          {
+            description: Source is disabled or a different sync is already active,
+          }
+  /v1/sources/{sourceID}/schedule:
+    get:
+      summary: Read a source's persisted synchronization schedule
+      parameters:
+        - in: path
+          name: sourceID
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Schedule configuration and next due time }
+        "404": { description: Source not found }
+    put:
+      summary: Create, update, pause, or resume a bounded recurring schedule
+      parameters:
+        - in: path
+          name: sourceID
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+                intervalSeconds:
+                  {
+                    type: integer,
+                    minimum: 60,
+                    maximum: 2592000,
+                    default: 86400,
+                  }
+                maxPages:
+                  { type: integer, minimum: 1, maximum: 10000, default: 1 }
+                pageSize:
+                  { type: integer, minimum: 1, maximum: 1000, default: 100 }
+      responses:
+        "200": { description: Persisted schedule configuration }
+        "404": { description: Source not found }
+        "409": { description: Source is disabled }
+  /v1/jobs/{jobID}:
+    get:
+      summary: Read job state and lease details
+      parameters:
+        - in: path
+          name: jobID
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200": { description: Job status }
+        "404": { description: Job not found }
+  /v1/jobs/{jobID}/cancel:
+    post:
+      summary: Cancel a queued job or request cancellation from its worker
+      parameters:
+        - in: path
+          name: jobID
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200": { description: Queued job cancelled }
+        "202": { description: Worker cancellation requested }
+        "409": { description: Job is already terminal }
+  /v1/jobs/{jobID}/retry:
+    post:
+      summary: Queue a new job using a failed job's options
+      description: Failed job history is retained. The source must not have another queued or leased job.
+      parameters:
+        - in: path
+          name: jobID
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "202": { description: New retry job queued }
+        "404": { description: Job not found }
+        "409":
+          {
+            description: Job is not failed or source already has an active synchronization,
+          }
+  /v1/incidents:
+    get:
+      summary: List operational incidents with status and severity filters
+      parameters:
+        - in: query
+          name: status
+          schema:
+            {
+              type: string,
+              enum: [open, acknowledged, resolved, all],
+              default: open,
+            }
+        - in: query
+          name: severity
+          schema: { type: string, enum: [info, warning, error, critical] }
+        - { $ref: "#/components/parameters/limit" }
+      responses:
+        "200": { description: Stored operational incidents }
+  /v1/incidents/{incidentID}:
+    patch:
+      summary: Assign, acknowledge, resolve, or reopen an incident
+      parameters:
+        - in: path
+          name: incidentID
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, enum: [open, acknowledged, resolved] }
+                assignedTo: { type: string, maxLength: 128 }
+                clearAssignment: { type: boolean }
+      responses:
+        "200": { description: Updated incident and audit event }
+        "404": { description: Incident not found }
+        "409": { description: Invalid status transition }
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: permitsignal_session
+  parameters:
+    limit:
+      in: query
+      name: limit
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    cursor:
+      in: query
+      name: cursor
+      schema: { type: string }

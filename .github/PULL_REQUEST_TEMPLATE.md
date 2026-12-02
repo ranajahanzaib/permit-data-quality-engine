@@ -1,10 +1,17 @@
-Fixes #<issue_number_goes_here>
+## Summary
 
-> It's a good idea to open an issue first for discussion.
+Describe the change and its user or operator impact.
 
-**Description**
-A brief summary of what this PR does and why.
+## Related issue
 
-- [ ] Tests pass
-- [ ] README updated if needed
-- [ ] No breaking changes (or described below)
+<!-- Link an issue if one exists. -->
+
+## Validation
+
+- [ ] Relevant automated checks pass.
+- [ ] Documentation and configuration examples are updated.
+- [ ] No credentials, personal data, or unlicensed source extracts are included.
+
+## Compatibility and data handling
+
+Describe any API, database, configuration, source-data, or privacy implications. Write “None” when there are no changes to report.

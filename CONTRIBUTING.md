@@ -1,46 +1,31 @@
-## Contributing
+# Contributing
 
-We welcome contributions of all kinds to improve this project! Here's how you can get involved:
+Contributions to PermitSignal are welcome. Before starting a substantial change, open an issue to discuss its scope and approach. For small fixes, submit a pull request directly.
 
-1. **Fork the Repository**: Start by forking the repository to your GitHub account.
+## Development setup
 
-2. **Clone Your Fork**: Clone the forked repository to your local machine:
+Install Docker Compose, Node.js with pnpm, Go, Rust, and uv. From the repository root:
 
-   ```bash
-   git clone <repo_url>
-   cd repo_dir
-   ```
+```sh
+cp .env.example .env
+make setup
+make test
+```
 
-3. **Create a Branch**: Create a new branch for your feature or bug fix:
+See the [README](README.md) for local services, bounded ingestion, and analytics commands. Live municipal API checks require network access; the automated test suite is intended to run without municipal credentials.
 
-   ```bash
-   git checkout -b feature-name
-   ```
+## Pull requests
 
-4. **Make Changes**: Make your changes to the codebase. Be sure to follow existing code style and conventions.
+1. Create a focused branch from `main`.
+2. Make the change and add or update tests for behavior that can be tested deterministically.
+3. Run `make test` and describe any checks that could not be run.
+4. Update documentation when behavior, configuration, API contracts, or operational requirements change.
+5. Open a pull request with a concise summary, relevant issue link, validation results, and any compatibility or data-handling considerations.
 
-5. **Commit Changes**: Commit your changes with a clear and descriptive message:
+Use clear commit messages. Avoid including credentials, raw municipal records, personal information, generated build output, or copyrighted dataset extracts in commits.
 
-   ```bash
-   git commit -m "Add detailed description of the changes"
-   ```
+## Source and data changes
 
-6. **Push Changes**: Push your changes to your fork:
+Source integrations must use official endpoints and retain source attribution and license information. Do not treat endpoint reachability as permission to store or redistribute source data. Keep provider URLs in the reviewed registry; do not add user-controlled outbound URLs or arbitrary remote queries.
 
-   ```bash
-   git push origin feature-name
-   ```
-
-7. **Submit a Pull Request**: Open a pull request from your branch to the main repository's branch. Include a detailed description of your changes and the problem they solve.
-
-8. **Review and Feedback**: Participate in the review process. Make any requested changes, and your contribution will be merged!
-
-### Guidelines
-
-- Ensure your code follows the existing style and conventions.
-- Include tests for any new functionality or bug fixes.
-- Write clear, concise commit messages and pull request descriptions.
-
-### Issues
-
-Feel free to report bugs or suggest enhancements by creating an issue. Be sure to include detailed information about the problem and, if possible, steps to reproduce it.
+For security issues, follow the private reporting instructions in [SECURITY.md](.github/SECURITY.md). For community participation, follow the [Code of Conduct](CODE_OF_CONDUCT.md).

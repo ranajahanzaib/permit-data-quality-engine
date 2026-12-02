@@ -1,0 +1,92 @@
+openapi: 3.1.0
+info:
+  title: PermitSignal Quality Engine API
+  version: 0.1.0
+  description: Local quality-processing API. Bind to loopback unless deployed behind authenticated service-to-service controls.
+servers:
+  - url: http://127.0.0.1:8082
+paths:
+  /healthz:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: Engine is running
+  /v1/mappings/{source_id}:
+    get:
+      summary: Read a reviewed source mapping
+      parameters:
+        - in: path
+          name: source_id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Versioned mapping }
+        "404": { description: Source mapping is not registered }
+  /v1/process:
+    post:
+      summary: Normalize and evaluate one source record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                [source_id, municipality_id, source_record_id, raw_record]
+              properties:
+                source_id: { type: string }
+                municipality_id: { type: string }
+                source_record_id: { type: string }
+                raw_record: { type: object }
+                mapping:
+                  {
+                    type: object,
+                    description: Optional declarative override using whitelisted targets/operators,
+                  }
+                ruleset_version: { type: string }
+                validation_policy: { type: object }
+                confidence_profile: { type: object }
+      responses:
+        "200":
+          {
+            description: Canonical record,
+            validation findings,
+            and confidence dimensions,
+          }
+        "413": { description: Request exceeds 2 MB }
+        "422": { description: Invalid identity, mapping, or confidence profile }
+  /v1/schema/diff:
+    post:
+      summary: Compare two provider schema snapshots
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [old, new]
+              properties:
+                old: { type: array, items: { type: object } }
+                new: { type: array, items: { type: object } }
+      responses:
+        "200":
+          { description: Field-level schema changes and risk classification }
+  /v1/duplicates/compare:
+    post:
+      summary: Score two candidate canonical records for review
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [left, right]
+              properties:
+                left: { type: object }
+                right: { type: object }
+      responses:
+        "200":
+          {
+            description: Match evidence and human-review signal; no merge occurs,
+          }
