@@ -1,0 +1,26 @@
+[project]
+name = "permitsignal-analytics"
+version = "0.1.0"
+description = "Immutable analytical snapshots for PermitSignal"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = ["duckdb", "polars", "psycopg[binary]"]
+
+[project.urls]
+Homepage = "https://github.com/ranajahanzaib/permit-data-quality-engine"
+Repository = "https://github.com/ranajahanzaib/permit-data-quality-engine"
+Issues = "https://github.com/ranajahanzaib/permit-data-quality-engine/issues"
+
+[project.scripts]
+permitsignal-analytics = "permitsignal_analytics.cli:main"
+
+[tool.uv]
+package = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

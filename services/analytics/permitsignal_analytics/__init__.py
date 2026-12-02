@@ -1,0 +1,1 @@
+"""PermitSignal analytical snapshot publisher."""
