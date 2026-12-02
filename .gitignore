@@ -2,6 +2,7 @@
 
 # Dependencies
 node_modules
+.pnpm-store
 test/node_modules
 .pnp
 .pnp.js
@@ -21,6 +22,7 @@ build
 dist
 .next
 target
+.cache
 .out
 
 # Editors
@@ -48,6 +50,9 @@ test-timings.json
 .env.development.local
 .env.test.local
 .env.production.local
+.aws/
+.agents/
+.codex/
 
 # Logs
 *.log
@@ -72,5 +77,16 @@ yarn-error.log*
 
 # Python
 venv
+.venv
+__pycache__/
+*.egg-info/
+.pytest_cache/
+data/published/
+
+# Local build outputs
+/services/api/api
+/services/ingestion/ingestion
 
 PLAN.md
+
+reference-designs/

@@ -1,0 +1,90 @@
+services:
+  postgres:
+    image: postgis/postgis:18-3.7
+    platform: linux/amd64
+    environment:
+      POSTGRES_DB: permitsignal
+      POSTGRES_USER: permitsignal
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      [
+        "postgres-data:/var/lib/postgresql",
+        "./database/migrations:/docker-entrypoint-initdb.d:ro",
+      ]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U permitsignal -d permitsignal"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  object-store:
+    image: chrislusf/seaweedfs:latest
+    command: server -dir=/data -s3
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-permitsignal}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-local-development-secret}
+    ports: ["127.0.0.1:8333:8333"]
+    volumes: ["object-store-data:/data"]
+  quality-engine:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/quality-engine.Dockerfile
+    environment:
+      PERMITSIGNAL_ROOT: /app
+      QUALITY_ENGINE_BIND: 0.0.0.0:8082
+    ports: ["127.0.0.1:${QUALITY_ENGINE_HOST_PORT:-18182}:8082"]
+  api:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/api.Dockerfile
+    environment:
+      DATABASE_URL: postgres://permitsignal:${POSTGRES_PASSWORD:-local-development-only}@postgres:5432/permitsignal?sslmode=disable
+      API_BIND: 0.0.0.0:8080
+      PERMITSIGNAL_ADMIN_PASSWORD: ${PERMITSIGNAL_ADMIN_PASSWORD:-local-admin-password-change-before-deployment}
+      PERMITSIGNAL_DATA_ENGINEER_PASSWORD: ${PERMITSIGNAL_DATA_ENGINEER_PASSWORD:-local-engineer-password-change-before-deployment}
+      PERMITSIGNAL_QUALITY_REVIEWER_PASSWORD: ${PERMITSIGNAL_QUALITY_REVIEWER_PASSWORD:-local-reviewer-password-change-before-deployment}
+      PERMITSIGNAL_ANALYST_PASSWORD: ${PERMITSIGNAL_ANALYST_PASSWORD:-local-analyst-password-change-before-deployment}
+      PERMITSIGNAL_COOKIE_SECURE: ${PERMITSIGNAL_COOKIE_SECURE:-false}
+      PERMITSIGNAL_ALLOWED_ORIGINS: ${PERMITSIGNAL_ALLOWED_ORIGINS:-http://localhost:3017,http://127.0.0.1:3017}
+    ports: ["127.0.0.1:18180:8080"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+  ingestion:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/ingestion.Dockerfile
+    environment:
+      DATABASE_URL: postgres://permitsignal:${POSTGRES_PASSWORD:-local-development-only}@postgres:5432/permitsignal?sslmode=disable
+      S3_ENDPOINT: object-store:8333
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-permitsignal}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-local-development-secret}
+      S3_BUCKET: permitsignal-raw
+      QUALITY_ENGINE_URL: http://quality-engine:8082
+      PERMITSIGNAL_ROOT: /app
+    volumes: ["./configs:/app/configs:ro"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      object-store:
+        condition: service_started
+      quality-engine:
+        condition: service_started
+  web:
+    build:
+      context: apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_PERMITSIGNAL_MAP_TILES: ${PERMITSIGNAL_MAP_TILES:-}
+        NEXT_PUBLIC_PERMITSIGNAL_MAP_ATTRIBUTION: ${PERMITSIGNAL_MAP_ATTRIBUTION:-}
+    environment:
+      NODE_ENV: production
+      PERMITSIGNAL_ROOT: /app
+      API_URL: http://api:8080
+    volumes: ["./configs:/app/configs:ro"]
+    ports: ["127.0.0.1:${WEB_HOST_PORT:-3017}:3000"]
+    depends_on: [quality-engine, api]
+volumes:
+  postgres-data:
+  object-store-data:
