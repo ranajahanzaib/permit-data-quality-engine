@@ -1,0 +1,268 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/registry"
+)
+
+const (
+	jobLeaseDuration     = 30 * time.Second
+	jobHeartbeatInterval = time.Second
+	jobPollInterval      = 2 * time.Second
+	jobMaxAttempts       = 3
+)
+
+type JobOptions struct {
+	MaxPages    int    `json:"maxPages"`
+	PageSize    int    `json:"pageSize"`
+	Mode        string `json:"mode,omitempty"`
+	StartCursor string `json:"startCursor,omitempty"`
+	BackfillKey string `json:"backfillKey,omitempty"`
+	ReplayRunID string `json:"replayRunId,omitempty"`
+}
+
+type Job struct {
+	ID       int64
+	SourceID string
+	Options  JobOptions
+}
+
+// RunWorker claims one job per source, heartbeats leases while work is active,
+// recovers expired leases, and exits when its context is cancelled.
+func RunWorker(ctx context.Context, cfg Config, sources registry.Registry, workerID string) error {
+	if workerID == "" {
+		workerID = fmt.Sprintf("worker-%d", os.Getpid())
+	}
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err = pool.Ping(ctx); err != nil {
+		return err
+	}
+	for {
+		job, found, err := claimJob(ctx, pool, workerID)
+		if err != nil {
+			return err
+		}
+		if found {
+			source, ok := sources.Find(job.SourceID)
+			if !ok {
+				_ = finishJob(context.Background(), pool, job.ID, workerID, "failed", errors.New("source is missing from the configured registry"))
+				continue
+			}
+			if job.Options.MaxPages == 0 {
+				job.Options.MaxPages = 1
+			}
+			if job.Options.PageSize == 0 {
+				job.Options.PageSize = 100
+			}
+			jobCfg := cfg
+			jobCfg.MaxPages, jobCfg.PageSize, jobCfg.JobID = job.Options.MaxPages, job.Options.PageSize, job.ID
+			jobCfg.SyncMode, jobCfg.StartCursor, jobCfg.BackfillKey = job.Options.Mode, job.Options.StartCursor, job.Options.BackfillKey
+			err = executeJob(ctx, pool, workerID, job, source, jobCfg)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("ingestion job %d failed: %s", job.ID, safeError(err))
+			}
+			continue
+		}
+		timer := time.NewTimer(jobPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func executeJob(parent context.Context, pool *pgxpool.Pool, workerID string, job Job, source registry.Entry, cfg Config) error {
+	jobCtx, cancelJob := context.WithCancel(parent)
+	heartbeatCtx, stopHeartbeat := context.WithCancel(parent)
+	heartbeatDone := make(chan struct{})
+	go heartbeatLease(heartbeatCtx, pool, workerID, job.ID, cancelJob, heartbeatDone)
+	var runErr error
+	if job.Options.ReplayRunID != "" {
+		_, runErr = ReplayRaw(jobCtx, source, cfg, job.Options.ReplayRunID, job.Options.MaxPages)
+	} else {
+		_, runErr = Ingest(jobCtx, source, cfg)
+	}
+	stopHeartbeat()
+	<-heartbeatDone
+	cancelJob()
+	if parent.Err() != nil {
+		return parent.Err()
+	}
+	if runErr != nil {
+		state := "failed"
+		terminalErr := runErr
+		if errors.Is(runErr, context.Canceled) {
+			state = "cancelled"
+			terminalErr = nil
+		}
+		_ = finishJob(context.Background(), pool, job.ID, workerID, state, terminalErr)
+		return runErr
+	}
+	return finishJob(context.Background(), pool, job.ID, workerID, "succeeded", nil)
+}
+
+func heartbeatLease(ctx context.Context, pool *pgxpool.Pool, workerID string, jobID int64, cancel context.CancelFunc, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(jobHeartbeatInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			queryCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+			tag, err := pool.Exec(queryCtx, `UPDATE ingestion_jobs SET lease_until=now()+$3::interval WHERE id=$1 AND state='running' AND lease_owner=$2 AND cancel_requested_at IS NULL`, jobID, workerID, jobLeaseDuration.String())
+			stop()
+			if err != nil || tag.RowsAffected() != 1 {
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+func claimJob(ctx context.Context, pool *pgxpool.Pool, workerID string) (Job, bool, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return Job{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `UPDATE ingestion_runs r SET state=CASE WHEN j.cancel_requested_at IS NULL THEN 'failed' ELSE 'cancelled' END,finished_at=now(),error_class=CASE WHEN j.cancel_requested_at IS NULL THEN 'worker_lease_expired' ELSE 'cancelled' END,error_message='worker lease expired before run completion' FROM ingestion_jobs j WHERE r.job_id=j.id AND r.state='running' AND j.state='running' AND j.lease_until < now()`)
+	if err != nil {
+		return Job{}, false, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE ingestion_jobs SET state=CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' WHEN attempts >= $1 THEN 'failed' ELSE 'queued' END,lease_owner=NULL,lease_until=NULL,finished_at=CASE WHEN cancel_requested_at IS NOT NULL OR attempts >= $1 THEN now() ELSE NULL END,error_class=CASE WHEN cancel_requested_at IS NULL THEN 'worker_lease_expired' ELSE 'cancelled' END,error_message='worker lease expired' WHERE state='running' AND lease_until < now()`, jobMaxAttempts)
+	if err != nil {
+		return Job{}, false, err
+	}
+	_, err = tx.Exec(ctx, `WITH created AS (
+		INSERT INTO incidents(source_id,kind,severity,status,fingerprint,title,details)
+		SELECT j.source_id,'worker_failure','critical','open','ingestion-job:'||j.id,'Worker lease exhausted for ingestion job '||j.id,jsonb_build_object('jobId',j.id,'errorClass',j.error_class,'errorMessage',j.error_message)
+		FROM ingestion_jobs j WHERE j.state='failed' AND j.error_class='worker_lease_expired'
+		AND NOT EXISTS (SELECT 1 FROM incidents i WHERE i.fingerprint='ingestion-job:'||j.id)
+		RETURNING id,fingerprint,details
+	) INSERT INTO audit_events(actor,action,target_type,target_id,details)
+	SELECT 'worker-recovery','incident.opened','incident',created.id::text,created.details FROM created`)
+	if err != nil {
+		return Job{}, false, err
+	}
+	if err = enqueueDueSchedule(ctx, tx); err != nil {
+		return Job{}, false, err
+	}
+	var job Job
+	var rawOptions []byte
+	err = tx.QueryRow(ctx, `SELECT j.id,j.source_id,j.options FROM ingestion_jobs j WHERE j.state='queued' AND NOT EXISTS (SELECT 1 FROM ingestion_jobs active WHERE active.source_id=j.source_id AND active.state='running' AND active.lease_until>now()) ORDER BY j.requested_at,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1`).Scan(&job.ID, &job.SourceID, &rawOptions)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err = tx.Commit(ctx); err != nil {
+			return Job{}, false, err
+		}
+		return Job{}, false, nil
+	}
+	if err != nil {
+		return Job{}, false, err
+	}
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, job.SourceID); err != nil {
+		return Job{}, false, err
+	}
+	var active bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ingestion_jobs WHERE source_id=$1 AND state='running' AND lease_until>now())`, job.SourceID).Scan(&active); err != nil {
+		return Job{}, false, err
+	}
+	if active {
+		if err = tx.Commit(ctx); err != nil {
+			return Job{}, false, err
+		}
+		return Job{}, false, nil
+	}
+	if err = json.Unmarshal(rawOptions, &job.Options); err != nil {
+		return Job{}, false, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE ingestion_jobs SET state='running',lease_owner=$2,lease_until=now()+$3::interval,started_at=COALESCE(started_at,now()),finished_at=NULL,attempts=attempts+1,error_class=NULL,error_message=NULL WHERE id=$1`, job.ID, workerID, jobLeaseDuration.String())
+	if err != nil {
+		return Job{}, false, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return Job{}, false, err
+	}
+	return job, true, nil
+}
+
+func enqueueDueSchedule(ctx context.Context, tx pgx.Tx) error {
+	var sourceID string
+	var intervalSeconds, maxPages, pageSize int
+	err := tx.QueryRow(ctx, `SELECT ss.source_id,ss.interval_seconds,ss.max_pages,ss.page_size FROM source_schedules ss JOIN sources s ON s.id=ss.source_id WHERE ss.enabled AND s.enabled AND ss.next_run_at<=now() AND NOT EXISTS (SELECT 1 FROM ingestion_jobs j WHERE j.source_id=ss.source_id AND (j.state='queued' OR (j.state='running' AND j.lease_until>now()))) ORDER BY ss.next_run_at,ss.source_id FOR UPDATE OF ss SKIP LOCKED LIMIT 1`).Scan(&sourceID, &intervalSeconds, &maxPages, &pageSize)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	options, _ := json.Marshal(JobOptions{MaxPages: maxPages, PageSize: pageSize})
+	var jobID int64
+	if err = tx.QueryRow(ctx, `INSERT INTO ingestion_jobs(source_id,state,requested_by,options) VALUES($1,'queued','schedule',$2) RETURNING id`, sourceID, options).Scan(&jobID); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE source_schedules SET next_run_at=now()+($2::int * interval '1 second'),last_job_id=$3,updated_at=now() WHERE source_id=$1`, sourceID, intervalSeconds, jobID); err != nil {
+		return err
+	}
+	details, _ := json.Marshal(map[string]any{"sourceId": sourceID, "scheduleIntervalSeconds": intervalSeconds, "maxPages": maxPages, "pageSize": pageSize})
+	_, err = tx.Exec(ctx, `INSERT INTO audit_events(actor,action,target_type,target_id,details) VALUES('scheduler','job.scheduled','ingestion_job',$1,$2)`, fmt.Sprint(jobID), details)
+	return err
+}
+
+func finishJob(ctx context.Context, pool *pgxpool.Pool, jobID int64, workerID, state string, runErr error) error {
+	var class, message any
+	if runErr != nil {
+		class, message = errorClass(runErr), safeError(runErr)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var sourceID string
+	err = tx.QueryRow(ctx, `UPDATE ingestion_jobs SET state=$3,finished_at=now(),lease_owner=NULL,lease_until=NULL,error_class=$4,error_message=$5 WHERE id=$1 AND state='running' AND lease_owner=$2 RETURNING source_id`, jobID, workerID, state, class, message).Scan(&sourceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return tx.Commit(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	if state == "failed" {
+		fingerprint := fmt.Sprintf("ingestion-job:%d", jobID)
+		details, _ := json.Marshal(map[string]any{"jobId": jobID, "errorClass": class, "errorMessage": message})
+		var incidentID int64
+		err = tx.QueryRow(ctx, `SELECT id FROM incidents WHERE fingerprint=$1 AND status IN ('open','acknowledged','resolved') ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'acknowledged' THEN 1 ELSE 2 END,updated_at DESC LIMIT 1 FOR UPDATE`, fingerprint).Scan(&incidentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = tx.QueryRow(ctx, `INSERT INTO incidents(source_id,kind,severity,status,fingerprint,title,details) VALUES($1,'worker_failure','error','open',$2,$3,$4) RETURNING id`, sourceID, fingerprint, fmt.Sprintf("Ingestion job %d failed", jobID), details).Scan(&incidentID)
+		} else if err == nil {
+			_, err = tx.Exec(ctx, `UPDATE incidents SET source_id=$2,kind='worker_failure',severity='error',status='open',title=$3,details=$4,opened_at=now(),updated_at=now(),resolved_at=NULL WHERE id=$1`, incidentID, sourceID, fmt.Sprintf("Ingestion job %d failed", jobID), details)
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO audit_events(actor,action,target_type,target_id,details) VALUES($1,'incident.opened','incident',$2,$3)`, workerID, fmt.Sprint(incidentID), details)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}

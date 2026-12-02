@@ -1,0 +1,129 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/connectors"
+	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/pipeline"
+	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/registry"
+)
+
+type discovery struct {
+	SourceID       string            `json:"sourceId"`
+	Municipality   string            `json:"municipality"`
+	Provider       string            `json:"provider"`
+	ObservedAt     string            `json:"observedAt"`
+	MetadataSHA256 string            `json:"metadataSha256"`
+	Schema         connectors.Schema `json:"schema"`
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: ingestion discover|ingest|worker|seed [source-id|all]")
+		os.Exit(2)
+	}
+	command := os.Args[1]
+	fs := flag.NewFlagSet("discover", flag.ExitOnError)
+	registryPath := fs.String("registry", "", "source registry path")
+	maxPages := fs.Int("max-pages", 1, "bounded ingestion page limit")
+	pageSize := fs.Int("page-size", 100, "records per page (max 1000)")
+	syncMode := fs.String("mode", "snapshot", "snapshot, full_refresh, or backfill")
+	startCursor := fs.String("start-cursor", "", "provider cursor for a cursor-based backfill")
+	backfillKey := fs.String("backfill-key", "", "stable key used to resume a backfill stream")
+	workerID := fs.String("worker-id", "", "stable identifier for this worker process")
+	_ = fs.Parse(os.Args[2:])
+	path := *registryPath
+	var err error
+	if path == "" {
+		path, err = registry.FindPath()
+		if err != nil {
+			fatal(err)
+		}
+	}
+	r, err := registry.Load(path)
+	if err != nil {
+		fatal(err)
+	}
+	if command == "seed" {
+		databaseURL := os.Getenv("DATABASE_URL")
+		if databaseURL == "" {
+			fatal(fmt.Errorf("seed requires DATABASE_URL"))
+		}
+		if err = pipeline.SeedSources(context.Background(), databaseURL, r.Sources); err != nil {
+			fatal(err)
+		}
+		fmt.Fprintf(os.Stdout, "seeded %d source definitions\n", len(r.Sources))
+		return
+	}
+	ids := fs.Args()
+	if command != "discover" && command != "ingest" && command != "seed" && command != "worker" {
+		fatal(fmt.Errorf("unknown command: %s", command))
+	}
+	if command == "worker" {
+		cfg := pipeline.Config{DatabaseURL: os.Getenv("DATABASE_URL"), S3Endpoint: os.Getenv("S3_ENDPOINT"), S3AccessKey: os.Getenv("S3_ACCESS_KEY"), S3SecretKey: os.Getenv("S3_SECRET_KEY"), S3Bucket: os.Getenv("S3_BUCKET"), QualityURL: os.Getenv("QUALITY_ENGINE_URL"), S3UseSSL: os.Getenv("S3_USE_SSL") == "true"}
+		if cfg.DatabaseURL == "" || cfg.S3Endpoint == "" || cfg.S3Bucket == "" || cfg.QualityURL == "" {
+			fatal(fmt.Errorf("worker requires DATABASE_URL, S3_ENDPOINT, S3_BUCKET, and QUALITY_ENGINE_URL"))
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err = pipeline.RunWorker(ctx, cfg, r, *workerID); err != nil && !errors.Is(err, context.Canceled) {
+			fatal(err)
+		}
+		return
+	}
+	if len(ids) == 0 || ids[0] == "all" {
+		ids = nil
+		for _, s := range r.Sources {
+			ids = append(ids, s.ID)
+		}
+	}
+	ctx := context.Background()
+	results := make([]any, 0, len(ids))
+	for _, id := range ids {
+		if !registry.ValidID(id) {
+			fatal(fmt.Errorf("invalid source id"))
+		}
+		s, ok := r.Find(id)
+		if !ok {
+			fatal(fmt.Errorf("unknown source id: %s", id))
+		}
+		if command == "ingest" {
+			cfg := pipeline.Config{DatabaseURL: os.Getenv("DATABASE_URL"), S3Endpoint: os.Getenv("S3_ENDPOINT"), S3AccessKey: os.Getenv("S3_ACCESS_KEY"), S3SecretKey: os.Getenv("S3_SECRET_KEY"), S3Bucket: os.Getenv("S3_BUCKET"), QualityURL: os.Getenv("QUALITY_ENGINE_URL"), MaxPages: *maxPages, PageSize: *pageSize, SyncMode: *syncMode, StartCursor: *startCursor, BackfillKey: *backfillKey, S3UseSSL: os.Getenv("S3_USE_SSL") == "true"}
+			if cfg.DatabaseURL == "" || cfg.S3Endpoint == "" || cfg.S3Bucket == "" || cfg.QualityURL == "" {
+				fatal(fmt.Errorf("ingest requires DATABASE_URL, S3_ENDPOINT, S3_BUCKET, and QUALITY_ENGINE_URL"))
+			}
+			result, runErr := pipeline.Ingest(ctx, s, cfg)
+			if runErr != nil {
+				fatal(fmt.Errorf("%s: %w", id, runErr))
+			}
+			results = append(results, result)
+			continue
+		}
+		c, e := connectors.New(s.ConnectorSource())
+		if e != nil {
+			fatal(e)
+		}
+		schema, raw, e := c.Discover(ctx)
+		if e != nil {
+			fatal(fmt.Errorf("%s: %w", id, e))
+		}
+		sum := sha256.Sum256(raw)
+		results = append(results, discovery{SourceID: id, Municipality: s.Municipality, Provider: s.Provider, ObservedAt: time.Now().UTC().Format(time.RFC3339), MetadataSHA256: hex.EncodeToString(sum[:]), Schema: schema})
+	}
+	out := json.NewEncoder(os.Stdout)
+	out.SetIndent("", "  ")
+	if err = out.Encode(results); err != nil {
+		fatal(err)
+	}
+}
+func fatal(err error) { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
