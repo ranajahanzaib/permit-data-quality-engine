@@ -1,0 +1,10 @@
+[package]
+name = "permit-validation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+permit-contract = { path = "../permit-contract" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
