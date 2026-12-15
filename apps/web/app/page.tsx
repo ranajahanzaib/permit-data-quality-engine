@@ -770,9 +770,11 @@ export default function Home() {
                   <button
                     key={n.label}
                     className={tab === n.label ? "active" : ""}
+                    aria-label={n.label}
+                    aria-current={tab === n.label ? "page" : undefined}
                     onClick={() => setTab(n.label)}
                   >
-                    <span className="nav-icon">{n.icon}</span>
+                    <span className="nav-icon" aria-hidden="true">{n.icon}</span>
                     {n.label}
                   </button>
                 ))}
@@ -981,6 +983,7 @@ export default function Home() {
                   </label>
                   <select
                     className="filter"
+                    aria-label="Filter by provider"
                     value={provider}
                     onChange={(e) => setProvider(e.target.value)}
                   >
@@ -1470,7 +1473,7 @@ export default function Home() {
                 <div className="section-kicker">SOURCE INSPECTOR</div>
                 <h2>{selected.title}</h2>
               </div>
-              <button className="close" onClick={() => setSelected(null)}>
+              <button className="close" aria-label="Close source inspector" onClick={() => setSelected(null)}>
                 ×
               </button>
             </div>

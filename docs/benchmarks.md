@@ -1,46 +1,22 @@
 # Benchmarks
 
-No performance targets or measured results are published yet. Use the following local procedures to establish a baseline for a specific environment. Record the commit, hardware, operating system, service versions, dataset size, page bounds and whether caches were warm. Run multiple trials and report the median and range.
+Run `make benchmark` with PostgreSQL and the object store available. Start the local services with `docker compose up -d --wait postgres object-store`. Install the Go, Rust, Python and uv toolchains first. The harness creates and removes a uniquely named database and bucket. It requires database creation and object-store permissions.
 
-## Quality engine
+The command runs optimized Rust normalization, validation and adjacent-pair duplicate matching, followed by a disposable two-source ingestion and publication workload. It measures sequential ingestion, concurrent reprocessing, publication, analytical query latency, authenticated API latency and resident memory. Output contains measured values and the environment used for that run.
 
-Run the Rust tests first, then time the workspace test suite from the repository root. Separate compilation from subsequent runs.
+## Workload controls
 
-```sh
-cd engines/quality-engine
-cargo test --workspace --locked
-/usr/bin/time -p cargo test --workspace --locked
-```
+- `BENCH_RECORDS` controls the Rust dataset size, from 2 to 1,000,000. The default is 10,000.
+- `BENCH_INGEST_RECORDS` controls records per source, from 2 to 2,000. The default is 200.
+- `TEST_DATABASE_URL` selects the PostgreSQL administrative connection. It defaults to the local Compose database.
+- `TEST_S3_ENDPOINT`, `TEST_S3_ACCESS_KEY` and `TEST_S3_SECRET_KEY` select the object store.
 
-This measures test-suite wall time, including test startup. It is not a per-record throughput measurement. For service latency, start the local stack and send the same synthetic request repeatedly to `/v1/process`.
+For example, run `BENCH_RECORDS=50000 BENCH_INGEST_RECORDS=1000 make benchmark`.
 
-```sh
-curl -fsS http://127.0.0.1:18182/v1/process \
-  -H 'Content-Type: application/json' \
-  -d '{"source_id":"chicago-building-permits","municipality_id":"chicago","source_record_id":"benchmark-1","raw_record":{"permit_":"TEST-1"}}' \
-  -o /dev/null -w 'status=%{http_code} seconds=%{time_total}\n'
-```
+## Method
 
-Repeat after a warm-up and collect the response times. Record concurrency and request size if running a load generator. Use synthetic data and avoid exposing the quality endpoint publicly.
+The Rust measurements use in-memory synthetic records and exclude compilation and input generation. Matching compares adjacent records, so it measures pair scoring rather than candidate discovery. The reported resident size is sampled after the operations and includes the retained dataset.
 
-## Ingestion
+The pipeline measures a first sequential load and then an identical two-worker reprocessing pass. These phases have different database and cache states, so their rates should be interpreted with that difference in mind. The analytical query reads a published Parquet snapshot. API requests use a signed-in local session and retrieve a bounded page. Each latency measurement has one warm-up and 30 timed requests, with median and nearest-rank p95 reported. The Python RSS value is the harness process high-water mark, not the combined memory of its child services.
 
-With a disposable local stack and a reviewed source, time a bounded ingestion.
-
-```sh
-/usr/bin/time -p make ingest SOURCE_ID=chicago-building-permits MAX_PAGES=1 PAGE_SIZE=100
-```
-
-Record the run's actual processed count and pages from Pipeline Runs. Divide processed records by elapsed seconds for end-to-end throughput. Network latency and source changes affect results. The snapshot checkpoint advances, so repeated runs may process different records or reach the end of the source. For comparable trials, use a controlled fixture and restore the same database and object-store state between trials. Do not reset shared environments.
-
-## Analytical publication
-
-After loading a fixed local dataset, time publication from the repository root.
-
-```sh
-/usr/bin/time -p make analytics
-```
-
-Inspect the new snapshot's `manifest.json` for record count, artifact sizes and hashes. Each run creates a new directory under `data/published/`; account for available disk space. Compare elapsed time and total artifact bytes for equal input data. Publication includes database reads, conversion, compression and summary generation.
-
-The repository does not yet include a dedicated benchmark harness or `make benchmark` target. These procedures are manual baselines and should be supplemented with controlled load tests before setting capacity limits.
+Record the commit, hardware, operating system, workload settings and service versions when comparing runs. Repeat measurements and report the median and range. These synthetic workloads do not establish production capacity.

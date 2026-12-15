@@ -89,8 +89,51 @@ jobs:
         working-directory: engines/quality-engine
         run: cargo test --workspace --locked
 
-  build:
+  contracts:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+      - name: Install contract validator
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile
+      - name: Test service contracts
+        run: make test-contracts
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: services/ingestion/go.mod
+          cache-dependency-path: services/ingestion/go.sum
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+      - name: Install uv
+        run: python -m pip install uv
+      - name: Start isolated dependencies
+        run: docker compose up -d --wait postgres object-store
+      - name: Test the pipeline
+        run: make test-integration
+      - name: Stop test services
+        if: always()
+        run: docker compose down --volumes
+
+  build:
+    runs-on: ubuntu-24.04-arm
+    container: mcr.microsoft.com/playwright:v1.66.0-noble
 
     steps:
       - uses: actions/checkout@v4
@@ -113,4 +156,10 @@ jobs:
 
       - name: Build web application
         working-directory: apps/web
-        run: pnpm build
+        run: pnpm build --webpack
+
+      - name: Test browser workflows and visual baselines
+        working-directory: apps/web
+        env:
+          VISUAL_BASELINES: "1"
+        run: pnpm exec playwright test

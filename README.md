@@ -92,7 +92,7 @@ The backfill key is stable across retries; an omitted key is deterministically d
 
 - [Architecture](docs/architecture.md) and [connector development](docs/connector-development.md)
 - [Canonical schema](docs/canonical-schema.md) and [data lineage](docs/data-lineage.md)
-- [Analytical storage](docs/analytical-storage.md) and [benchmarks](docs/benchmarks.md)
+- [Analytical storage](docs/analytical-storage.md), [verification](docs/testing.md) and [benchmarks](docs/benchmarks.md)
 - [Quality report snapshots](docs/quality-reports.md)
 - [Pipeline stages and raw storage lifecycle](docs/pipeline-storage.md)
 - [Connector resilience and dead letters](docs/connector-resilience.md)
