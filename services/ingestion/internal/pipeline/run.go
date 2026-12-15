@@ -127,22 +127,13 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 	if err != nil {
 		return result, err
 	}
-	schema, metadata, err := c.Discover(ctx)
-	if err != nil {
-		return result, err
-	}
-	if schema.IdentityField == "" {
-		return result, fmt.Errorf("source %s has no verified record identity; ingestion refused", source.ID)
-	}
-	metadataSum := sha256.Sum256(metadata)
-	metadataHash := hex.EncodeToString(metadataSum[:])
 	runID := uuid.New()
 	result = RunResult{RunID: runID.String(), SourceID: source.ID, Mode: syncMode, State: "running"}
 	var jobID any
 	if cfg.JobID > 0 {
 		jobID = cfg.JobID
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO ingestion_runs(id,source_id,job_id,mode,state,metadata_sha256) VALUES($1,$2,$3,$4,'running',$5)`, runID, source.ID, jobID, syncMode, metadataHash); err != nil {
+	if _, err = pool.Exec(ctx, `INSERT INTO ingestion_runs(id,source_id,job_id,mode,state) VALUES($1,$2,$3,$4,'running')`, runID, source.ID, jobID, syncMode); err != nil {
 		return result, err
 	}
 	defer func() {
@@ -157,8 +148,26 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 			}
 		}
 		result.State = state
-		_, _ = pool.Exec(context.Background(), `UPDATE ingestion_runs SET state=$2,finished_at=now(),records_fetched=$3,records_processed=$4,pages_fetched=$5,error_class=$6,error_message=$7 WHERE id=$1`, runID, state, result.Fetched, result.Processed, result.Pages, errorClass(err), safeError(err))
+		finalCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, finalizeErr := pool.Exec(finalCtx, `UPDATE ingestion_runs SET state=$2,finished_at=now(),records_fetched=$3,records_processed=$4,pages_fetched=$5,error_class=$6,error_message=$7 WHERE id=$1`, runID, state, result.Fetched, result.Processed, result.Pages, errorClass(err), safeError(err))
+		if finalizeErr != nil {
+			result.State = "failed"
+			err = errors.Join(err, fmt.Errorf("finalize ingestion run: %w", finalizeErr))
+		}
 	}()
+	schema, metadata, err := c.Discover(ctx)
+	if err != nil {
+		return result, err
+	}
+	if schema.IdentityField == "" {
+		return result, fmt.Errorf("source %s has no verified record identity; ingestion refused", source.ID)
+	}
+	metadataSum := sha256.Sum256(metadata)
+	metadataHash := hex.EncodeToString(metadataSum[:])
+	if _, err = pool.Exec(ctx, `UPDATE ingestion_runs SET metadata_sha256=$2 WHERE id=$1`, runID, metadataHash); err != nil {
+		return result, err
+	}
 	if _, err = pool.Exec(ctx, `INSERT INTO schema_snapshots(source_id,run_id,schema_sha256,schema) VALUES($1,$2,$3,$4) ON CONFLICT(source_id,schema_sha256) DO NOTHING`, source.ID, runID, metadataHash, metadata); err != nil {
 		return result, err
 	}
@@ -351,6 +360,10 @@ func ensureBucket(ctx context.Context, client *minio.Client, bucket string) erro
 func errorClass(err error) any {
 	if err == nil {
 		return nil
+	}
+	var providerErr *connectors.ProviderError
+	if errors.As(err, &providerErr) && providerErr.Kind != connectors.Unsupported && !errors.Is(err, context.Canceled) {
+		return "upstream_" + string(providerErr.Kind)
 	}
 	return "ingestion_error"
 }

@@ -6,8 +6,8 @@ use axum::{
     routing::{get, post},
 };
 use permit_contract::{
-    CanonicalPermit, ConfidenceProfile, MappingConfig, NormalizeRequest, ProcessResponse,
-    ValidationPolicy,
+    CanonicalPermit, ConfidenceBreakdown, ConfidenceProfile, MappingConfig, NormalizeRequest,
+    ProcessResponse, ValidationPolicy, Violation,
 };
 use permit_schema_drift::{FieldSpec, SchemaDiff, diff};
 use serde::Deserialize;
@@ -30,10 +30,35 @@ fn app() -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/process", post(process))
+        .route("/v1/score", post(score))
+        .route("/v1/profiles/validate", post(validate_profile))
         .route("/v1/mappings/{source_id}", get(mapping))
         .route("/v1/schema/diff", post(schema_diff))
         .route("/v1/duplicates/compare", post(compare_duplicates))
         .layer(DefaultBodyLimit::max(2_000_000))
+}
+
+#[derive(Deserialize)]
+struct ScoreInput {
+    record: CanonicalPermit,
+    violations: Vec<Violation>,
+    profile: ConfidenceProfile,
+}
+
+async fn score(
+    Json(input): Json<ScoreInput>,
+) -> Result<Json<ConfidenceBreakdown>, (StatusCode, String)> {
+    permit_confidence::score_with_profile(&input.record, &input.violations, &input.profile)
+        .map(Json)
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))
+}
+
+async fn validate_profile(
+    Json(profile): Json<ConfidenceProfile>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    permit_confidence::validate_profile(&profile)
+        .map(|_| StatusCode::NO_CONTENT)
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -293,5 +318,51 @@ mod tests {
         let bytes = to_bytes(diff.into_body(), 2_000_000).await.unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["classification"], "breaking");
+    }
+
+    #[tokio::test]
+    async fn profile_validation_and_rescoring_preserve_methodology() {
+        let profile = json!({
+            "version":"test-v2",
+            "weights":{"provenance":0.4,"completeness":0.3,"validation":0.3,"freshness":0.0},
+            "required_completeness_fields":["permit_number"]
+        });
+        assert_eq!(
+            post("/v1/profiles/validate", profile.clone())
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let processed = post(
+            "/v1/process",
+            json!({
+                "source_id":"chicago-building-permits","municipality_id":"chicago",
+                "source_record_id":"test","raw_record":{"permit_":"P-1"}
+            }),
+        )
+        .await;
+        let bytes = to_bytes(processed.into_body(), 2_000_000).await.unwrap();
+        let result: Value = serde_json::from_slice(&bytes).unwrap();
+        let response = post(
+            "/v1/score",
+            json!({
+                "record":result["record"],"violations":result["violations"],"profile":profile
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+        let score: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(score["methodology_version"], "test-v2");
+        assert_eq!(score["score"], 100.0);
+        assert_eq!(score["weights"]["provenance"], 0.4);
+        let invalid = json!({
+            "version":"bad","weights":{"provenance":0.4,"completeness":0.3,"validation":0.3,"freshness":0.0},
+            "required_completeness_fields":["permit_number","permit_number"]
+        });
+        assert_eq!(
+            post("/v1/profiles/validate", invalid).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
 }

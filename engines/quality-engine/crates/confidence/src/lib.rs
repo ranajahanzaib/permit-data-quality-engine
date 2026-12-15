@@ -42,30 +42,7 @@ pub fn score_with_profile(
     violations: &[Violation],
     profile: &ConfidenceProfile,
 ) -> Result<ConfidenceBreakdown, ProfileError> {
-    let dimensions = ["provenance", "completeness", "validation", "freshness"];
-    if profile.version.trim().is_empty() || profile.required_completeness_fields.is_empty() {
-        return Err(ProfileError(
-            "profile version and completeness fields are required".into(),
-        ));
-    }
-    if profile
-        .weights
-        .keys()
-        .any(|k| !dimensions.contains(&k.as_str()))
-        || dimensions.iter().any(|k| !profile.weights.contains_key(*k))
-    {
-        return Err(ProfileError(
-            "profile must define exactly the four supported dimensions".into(),
-        ));
-    }
-    let total: f64 = profile.weights.values().sum();
-    if profile.weights.values().any(|w| !w.is_finite() || *w < 0.0)
-        || ((total - 1.0).abs() > 0.000001)
-    {
-        return Err(ProfileError(
-            "confidence weights must be finite, non-negative, and sum to 1".into(),
-        ));
-    }
+    validate_profile(profile)?;
     let provenance = if record.source_id.is_empty() || record.source_record_id.is_empty() {
         0.0
     } else if record.field_lineage.is_empty() {
@@ -89,7 +66,6 @@ pub fn score_with_profile(
         .filter(|v| matches!(v.severity, Severity::Error | Severity::Critical))
         .count();
     let validation = (100.0 - errors as f64 * 20.0).max(0.0);
-    // Freshness stays unobserved until an ingestion caller supplies a trusted, verified timestamp measurement.
     let observed = [
         ("provenance", provenance),
         ("completeness", completeness),
@@ -99,11 +75,6 @@ pub fn score_with_profile(
         .iter()
         .map(|(name, _)| profile.weights[*name])
         .sum();
-    if denominator <= 0.0 {
-        return Err(ProfileError(
-            "at least one observed dimension must have positive weight".into(),
-        ));
-    }
     let weighted: f64 = observed
         .iter()
         .map(|(name, value)| value * profile.weights[*name])
@@ -115,7 +86,58 @@ pub fn score_with_profile(
         freshness: None,
         score: (weighted / denominator).round(),
         methodology_version: profile.version.clone(),
+        weights: profile.weights.clone(),
+        required_completeness_fields: profile.required_completeness_fields.clone(),
     })
+}
+
+pub fn validate_profile(profile: &ConfidenceProfile) -> Result<(), ProfileError> {
+    let dimensions = ["provenance", "completeness", "validation", "freshness"];
+    if profile.version.trim().is_empty() || profile.required_completeness_fields.is_empty() {
+        return Err(ProfileError(
+            "profile version and completeness fields are required".into(),
+        ));
+    }
+    let unique: std::collections::BTreeSet<_> =
+        profile.required_completeness_fields.iter().collect();
+    if unique.len() != profile.required_completeness_fields.len()
+        || profile
+            .required_completeness_fields
+            .iter()
+            .any(|field| field.trim().is_empty())
+    {
+        return Err(ProfileError(
+            "completeness fields must be nonempty and unique".into(),
+        ));
+    }
+    if profile
+        .weights
+        .keys()
+        .any(|k| !dimensions.contains(&k.as_str()))
+        || dimensions.iter().any(|k| !profile.weights.contains_key(*k))
+    {
+        return Err(ProfileError(
+            "profile must define exactly the four supported dimensions".into(),
+        ));
+    }
+    let total: f64 = profile.weights.values().sum();
+    if profile.weights.values().any(|w| !w.is_finite() || *w < 0.0)
+        || ((total - 1.0).abs() > 0.000001)
+    {
+        return Err(ProfileError(
+            "confidence weights must be finite, non-negative, and sum to 1".into(),
+        ));
+    }
+    let denominator: f64 = ["provenance", "completeness", "validation"]
+        .iter()
+        .map(|name| profile.weights[*name])
+        .sum();
+    if denominator <= 0.0 {
+        return Err(ProfileError(
+            "at least one observed dimension must have positive weight".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

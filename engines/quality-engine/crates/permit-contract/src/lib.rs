@@ -98,6 +98,10 @@ pub struct ConfidenceBreakdown {
     pub freshness: Option<f64>,
     pub score: f64,
     pub methodology_version: String,
+    #[serde(default)]
+    pub weights: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub required_completeness_fields: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -1,4 +1,4 @@
-.PHONY: setup dev dev-web down migrate seed ingest worker analytics test build
+.PHONY: setup dev dev-web down migrate seed ingest worker analytics rescore test-confidence-sql test build
 
 -include .env
 
@@ -47,6 +47,7 @@ migrate:
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0004_duplicate_reviews.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0005_record_raw_lineage.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0006_verified_geography.sql
+	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0007_confidence_history.sql
 
 seed:
 	cd services/ingestion && $(GO_ENV) DATABASE_URL='$(DATABASE_URL)' go run ./cmd/ingestion seed
@@ -74,3 +75,14 @@ build:
 	cd services/analytics && UV_CACHE_DIR=$(CURDIR)/.cache/uv uv run --locked python -m compileall -q permitsignal_analytics
 	cd engines/quality-engine && cargo build --workspace --locked --release
 	cd apps/web && pnpm build
+
+rescore:
+	@if [ -n "$(RESCORE_JOB_ID)" ]; then \
+		cd services/ingestion && $(GO_ENV) go run ./cmd/ingestion rescore --job-id="$(RESCORE_JOB_ID)"; \
+	else \
+		test -n "$(SOURCE_ID)" && test -n "$(PROFILE)" || { echo "Set SOURCE_ID and PROFILE, or RESCORE_JOB_ID"; exit 2; }; \
+		cd services/ingestion && $(GO_ENV) go run ./cmd/ingestion rescore --profile="$(abspath $(PROFILE))" "$(SOURCE_ID)"; \
+	fi
+
+test-confidence-sql:
+	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal < tests/sql/confidence_history.sql
