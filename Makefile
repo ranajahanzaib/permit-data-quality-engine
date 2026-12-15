@@ -1,4 +1,4 @@
-.PHONY: setup dev dev-web down migrate seed ingest worker analytics rescore test-confidence-sql test-dead-letters-sql test build
+.PHONY: setup dev dev-web down migrate seed ingest worker analytics rescore storage test-confidence-sql test-dead-letters-sql test-storage-sql test build
 
 -include .env
 
@@ -13,11 +13,12 @@ S3_ENDPOINT ?= 127.0.0.1:8333
 S3_ACCESS_KEY ?= permitsignal
 S3_SECRET_KEY ?= local-development-secret
 S3_BUCKET ?= permitsignal-raw
+S3_USE_SSL ?= false
 QUALITY_ENGINE_URL ?= http://127.0.0.1:18182
 API_URL ?= http://127.0.0.1:18180
 WEB_PORT_START ?= 3000
 WEB_PORT_END ?= 3200
-export DATABASE_URL S3_ENDPOINT S3_ACCESS_KEY S3_SECRET_KEY S3_BUCKET QUALITY_ENGINE_URL API_URL
+export DATABASE_URL S3_ENDPOINT S3_ACCESS_KEY S3_SECRET_KEY S3_BUCKET S3_USE_SSL QUALITY_ENGINE_URL API_URL
 GO_PATH ?= $(CURDIR)/.cache/go-path
 GO_MOD_CACHE ?= $(CURDIR)/.cache/go-mod
 GO_BUILD_CACHE ?= $(CURDIR)/.cache/go-build
@@ -49,6 +50,16 @@ migrate:
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0006_verified_geography.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0007_confidence_history.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0008_connector_dead_letters.sql
+	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0009_pipeline_storage_lifecycle.sql
+
+STORAGE_ACTION ?= report
+STORAGE_DAYS ?= 0
+STORAGE_GRACE_HOURS ?= 24
+STORAGE_MAX_OBJECTS ?= 10000
+STORAGE_AFTER ?=
+STORAGE_APPLY ?= false
+storage:
+	cd services/ingestion && $(GO_ENV) go run ./cmd/ingestion storage --action='$(STORAGE_ACTION)' --source='$(SOURCE_ID)' --days=$(STORAGE_DAYS) --grace-hours=$(STORAGE_GRACE_HOURS) --max-objects=$(STORAGE_MAX_OBJECTS) --after='$(STORAGE_AFTER)' --apply=$(STORAGE_APPLY)
 
 seed:
 	cd services/ingestion && $(GO_ENV) DATABASE_URL='$(DATABASE_URL)' go run ./cmd/ingestion seed
@@ -90,3 +101,6 @@ test-confidence-sql:
 
 test-dead-letters-sql:
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal < tests/sql/dead_letters.sql
+
+test-storage-sql:
+	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal < tests/sql/pipeline_storage.sql

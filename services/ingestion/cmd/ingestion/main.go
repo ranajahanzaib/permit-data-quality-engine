@@ -29,7 +29,7 @@ type discovery struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ingestion discover|ingest|worker|seed|rescore [options] [source-id|all]")
+		fmt.Fprintln(os.Stderr, "usage: ingestion discover|ingest|worker|seed|rescore|storage [options] [source-id|all]")
 		os.Exit(2)
 	}
 	command := os.Args[1]
@@ -43,7 +43,44 @@ func main() {
 	workerID := fs.String("worker-id", "", "stable identifier for this worker process")
 	profilePath := fs.String("profile", "", "confidence profile JSON file for a new rescore job")
 	rescoreJobID := fs.String("job-id", "", "resume an existing confidence rescore job")
+	storageAction := fs.String("action", "report", "storage action: report, reconcile, retain, or policy")
+	storageSource := fs.String("source", "", "restrict storage maintenance to a source")
+	storageAfter := fs.String("after", "", "continue after this object key")
+	storageDays := fs.Int("days", 0, "raw retention days for policy, zero disables retention")
+	storageGrace := fs.Int("grace-hours", 24, "minimum age of orphan objects")
+	storageMax := fs.Int("max-objects", 10000, "maximum objects to scan per invocation")
+	storageApply := fs.Bool("apply", false, "apply storage changes")
 	_ = fs.Parse(os.Args[2:])
+	if command == "storage" {
+		if len(fs.Args()) != 0 {
+			fatal(fmt.Errorf("storage accepts flags only"))
+		}
+		if *storageAction == "policy" {
+			daysSet := false
+			fs.Visit(func(f *flag.Flag) {
+				if f.Name == "days" {
+					daysSet = true
+				}
+			})
+			if !daysSet {
+				fatal(fmt.Errorf("policy requires an explicit --days value"))
+			}
+		}
+		cfg := pipeline.Config{DatabaseURL: os.Getenv("DATABASE_URL"), S3Endpoint: os.Getenv("S3_ENDPOINT"), S3AccessKey: os.Getenv("S3_ACCESS_KEY"), S3SecretKey: os.Getenv("S3_SECRET_KEY"), S3Bucket: os.Getenv("S3_BUCKET"), S3UseSSL: os.Getenv("S3_USE_SSL") == "true"}
+		if cfg.DatabaseURL == "" || (*storageAction != "policy" && (cfg.S3Endpoint == "" || cfg.S3Bucket == "")) {
+			fatal(fmt.Errorf("storage requires DATABASE_URL and, except for policy, S3_ENDPOINT and S3_BUCKET"))
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		result, err := pipeline.StorageMaintenance(ctx, cfg, pipeline.StorageOptions{Action: *storageAction, Source: *storageSource, After: *storageAfter, Days: *storageDays, GraceHours: *storageGrace, MaxObjects: *storageMax, Apply: *storageApply})
+		if encodeErr := json.NewEncoder(os.Stdout).Encode(result); encodeErr != nil {
+			fatal(encodeErr)
+		}
+		if err != nil {
+			fatal(err)
+		}
+		return
+	}
 	path := *registryPath
 	var err error
 	if path == "" {

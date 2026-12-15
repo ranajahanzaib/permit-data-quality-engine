@@ -18,7 +18,7 @@
 
 ## Material gaps
 
-Local ingestion stores original permit payloads, which can contain names, contact details, precise locations, or other personal information published in source datasets. The API has no raw-record inspection route, but a user with access to the host or local object-store service can access stored objects. Retention scheduling and deletion workflows are not implemented. Compose passwords are public local examples; replace them before any deployment. Production use requires HTTPS termination, managed secrets, an approved retention/deletion policy, and a deployment security review.
+Local ingestion stores original permit payloads, which can contain names, contact details, precise locations, or other personal information published in source datasets. The API has no raw-record inspection route, but a user with access to the host or local object-store service can access stored objects. Raw object retention is configurable per source and requires an operator-scheduled maintenance command. See [storage lifecycle](pipeline-storage.md). Compose passwords are public local examples; replace them before any deployment. Production use requires HTTPS termination, managed secrets, an approved retention/deletion policy, and a deployment security review.
 
 `DATABASE_URL`, S3 credentials and service URLs use environment variables. `.env.example` contains development defaults, not deployable secrets. Do not commit real credentials. Outbound connector URLs come from the reviewed source registry; source onboarding is currently a code/configuration operation.
 
