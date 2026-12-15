@@ -34,7 +34,7 @@ The Python analytics command reads a consistent operational query, writes partit
 | Socrata     | View metadata and column list          | Bounded SoQL offset pages                                         | Orders only when registry identity is reviewed; Seattle is refused for ingestion while identity remains unverified |
 | ArcGIS REST | Layer metadata and fields              | Object-ID-ordered offset pages with transfer-limit awareness      | Requires advertised object ID field                                                                                |
 | CARTO       | Fixed read-only `LIMIT 0` schema query | `cartodb_id` keyset pages; table identifier is strictly validated | Requires `cartodb_id` in every fetched row                                                                         |
-| CKAN        | Package and DataStore resource schema  | DataStore offset pages                                            | Uses discovered `_id`; CSV resource fallback is not implemented                                                    |
+| CKAN        | Package and DataStore resource schema  | DataStore offset pages                                            | Uses DataStore `_id` or a reviewed CSV identity                                                    |
 
 All outbound connector HTTP uses timeouts, redirect rejection and bounded response bodies. The live metadata discovery command reached all six configured official sources. That confirms metadata reachability and schema extraction, not source legal review or ongoing availability.
 

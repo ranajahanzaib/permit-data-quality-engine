@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/connectors"
 	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/registry"
 )
 
@@ -107,16 +108,77 @@ func executeJob(parent context.Context, pool *pgxpool.Pool, workerID string, job
 		return parent.Err()
 	}
 	if runErr != nil {
+		if retryableJobError(runErr) {
+			requeued, retryErr := retryJobLater(context.Background(), pool, job.ID, workerID, runErr)
+			if retryErr != nil {
+				return errors.Join(runErr, retryErr)
+			}
+			if requeued {
+				return runErr
+			}
+		}
 		state := "failed"
 		terminalErr := runErr
 		if errors.Is(runErr, context.Canceled) {
 			state = "cancelled"
 			terminalErr = nil
 		}
-		_ = finishJob(context.Background(), pool, job.ID, workerID, state, terminalErr)
+		if finishErr := finishJob(context.Background(), pool, job.ID, workerID, state, terminalErr); finishErr != nil {
+			return errors.Join(runErr, finishErr)
+		}
 		return runErr
 	}
 	return finishJob(context.Background(), pool, job.ID, workerID, "succeeded", nil)
+}
+
+func retryableJobError(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, errQualityUnavailable) {
+		return true
+	}
+	var providerErr *connectors.ProviderError
+	if !errors.As(err, &providerErr) {
+		return false
+	}
+	switch providerErr.Kind {
+	case connectors.Unavailable, connectors.CircuitOpen:
+		return true
+	case connectors.UpstreamHTTP:
+		return providerErr.Status == 429 || providerErr.Status >= 500
+	default:
+		return false
+	}
+}
+
+func retryJobLater(ctx context.Context, pool *pgxpool.Pool, jobID int64, workerID string, runErr error) (bool, error) {
+	var providerErr *connectors.ProviderError
+	var minimumDelay float64
+	if errors.As(runErr, &providerErr) && providerErr.Kind == connectors.CircuitOpen {
+		minimumDelay = 30
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE ingestion_jobs SET state='queued',lease_owner=NULL,lease_until=NULL,
+	  available_at=now() + (greatest($6::double precision,least(60,power(2,attempts)::int) + random())) * interval '1 second',
+	  error_class=$3,error_message=$4 WHERE id=$1 AND lease_owner=$2 AND state='running'
+	  AND attempts<$5 AND cancel_requested_at IS NULL`, jobID, workerID, errorClass(runErr), safeError(runErr), jobMaxAttempts, minimumDelay)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return false, tx.Commit(ctx)
+	}
+	details, _ := json.Marshal(map[string]any{"jobId": jobID, "errorClass": errorClass(runErr)})
+	if _, err = tx.Exec(ctx, `INSERT INTO audit_events(actor,action,target_type,target_id,details)
+	  VALUES($1,'job.retry_scheduled','ingestion_job',$2,$3)`, workerID, fmt.Sprint(jobID), details); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 func heartbeatLease(ctx context.Context, pool *pgxpool.Pool, workerID string, jobID int64, cancel context.CancelFunc, done chan<- struct{}) {
@@ -169,7 +231,7 @@ func claimJob(ctx context.Context, pool *pgxpool.Pool, workerID string) (Job, bo
 	}
 	var job Job
 	var rawOptions []byte
-	err = tx.QueryRow(ctx, `SELECT j.id,j.source_id,j.options FROM ingestion_jobs j WHERE j.state='queued' AND NOT EXISTS (SELECT 1 FROM ingestion_jobs active WHERE active.source_id=j.source_id AND active.state='running' AND active.lease_until>now()) ORDER BY j.requested_at,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1`).Scan(&job.ID, &job.SourceID, &rawOptions)
+	err = tx.QueryRow(ctx, `SELECT j.id,j.source_id,j.options FROM ingestion_jobs j WHERE j.state='queued' AND j.available_at<=now() AND NOT EXISTS (SELECT 1 FROM ingestion_jobs active WHERE active.source_id=j.source_id AND active.state='running' AND active.lease_until>now()) ORDER BY j.requested_at,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1`).Scan(&job.ID, &job.SourceID, &rawOptions)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if err = tx.Commit(ctx); err != nil {
 			return Job{}, false, err

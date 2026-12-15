@@ -18,13 +18,16 @@ import (
 const maxResponseBytes = 8 << 20
 
 type Source struct {
-	ID               string `json:"id"`
-	Municipality     string `json:"municipality"`
-	Provider         string `json:"provider"`
-	DatasetID        string `json:"datasetId"`
-	Endpoint         string `json:"endpoint"`
-	MetadataEndpoint string `json:"metadataEndpoint"`
-	IdentityField    string `json:"identityField"`
+	ID                string  `json:"id"`
+	Municipality      string  `json:"municipality"`
+	Provider          string  `json:"provider"`
+	DatasetID         string  `json:"datasetId"`
+	Endpoint          string  `json:"endpoint"`
+	MetadataEndpoint  string  `json:"metadataEndpoint"`
+	IdentityField     string  `json:"identityField"`
+	CSVResourceURL    string  `json:"csvResourceUrl"`
+	CSVIdentityField  string  `json:"csvIdentityField"`
+	RequestsPerSecond float64 `json:"requestsPerSecond"`
 }
 
 type Field struct {
@@ -46,6 +49,7 @@ type Page struct {
 	NextCursor string   `json:"nextCursor,omitempty"`
 	Complete   bool     `json:"complete"`
 	Raw        []byte   `json:"-"`
+	MediaType  string   `json:"-"`
 }
 
 type Connector interface {
@@ -161,6 +165,7 @@ const (
 	UpstreamHTTP ErrorKind = "upstream_http"
 	Malformed    ErrorKind = "malformed_response"
 	Unsupported  ErrorKind = "unsupported_capability"
+	CircuitOpen  ErrorKind = "circuit_open"
 )
 
 type ProviderError struct {
@@ -179,7 +184,9 @@ func (e *ProviderError) Error() string {
 func (e *ProviderError) Unwrap() error { return e.Cause }
 
 func New(source Source) (Connector, error) {
-	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("provider redirect rejected") }}
+	guard := guardFor(source)
+	// Include rate-limit waits between attempts in the overall request budget.
+	client := &http.Client{Transport: &resilientTransport{base: http.DefaultTransport, guard: guard}, Timeout: 15*time.Second + requestAttempts*guard.interval, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("provider redirect rejected") }}
 	switch source.Provider {
 	case "Socrata":
 		return &socrata{source: source, client: client}, nil
@@ -203,12 +210,16 @@ func getJSON(ctx context.Context, client *http.Client, rawURL string) ([]byte, i
 	req.Header.Set("User-Agent", "PermitSignal-ingestion/0.1")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, &ProviderError{Kind: Unavailable, Message: err.Error(), Cause: err}
+		var providerErr *ProviderError
+		if errors.As(err, &providerErr) {
+			return nil, 0, providerErr
+		}
+		return nil, 0, &ProviderError{Kind: Unavailable, Message: "provider request failed", Cause: err}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, resp.StatusCode, err
+		return nil, resp.StatusCode, &ProviderError{Kind: Unavailable, Message: "provider response interrupted", Cause: err}
 	}
 	if len(body) > maxResponseBytes {
 		return nil, resp.StatusCode, &ProviderError{Kind: Malformed, Message: "provider response exceeded 8 MiB limit"}
@@ -528,6 +539,7 @@ type ckan struct {
 	client     *http.Client
 	resourceID string
 	fields     []Field
+	csv        *csvFileSnapshot
 }
 
 func (c *ckan) Discover(ctx context.Context) (Schema, []byte, error) {
@@ -553,16 +565,31 @@ func (c *ckan) Discover(ctx context.Context) (Schema, []byte, error) {
 	if !pkg.Success {
 		return Schema{}, nil, &ProviderError{Kind: Malformed, Message: "CKAN package_show returned success=false"}
 	}
+	c.resourceID = ""
+	c.Close()
+	c.fields = nil
+	var csvURL string
 	for _, resource := range pkg.Result.Resources {
+		if strings.EqualFold(resource.Format, "csv") && resource.URL == c.source.CSVResourceURL {
+			csvURL = resource.URL
+		}
 		if resource.Datastore {
-			c.resourceID = resource.ID
-			break
+			if c.resourceID == "" {
+				c.resourceID = resource.ID
+			}
 		}
 	}
 	schema := Schema{Provider: "CKAN", Capabilities: []string{"package discovery", "resource discovery"}}
+	fallback := func() (Schema, []byte, error) {
+		if csvURL == "" {
+			schema.Warnings = append(schema.Warnings, "no reviewed CSV fallback resource is configured")
+			return schema, raw, nil
+		}
+		csvSchema, csvErr := c.loadCSV(ctx, csvURL)
+		return csvSchema, raw, csvErr
+	}
 	if c.resourceID == "" {
-		schema.Warnings = append(schema.Warnings, "no DataStore resource is active; CSV snapshot fallback is not yet supported")
-		return schema, raw, nil
+		return fallback()
 	}
 	endpoint := strings.TrimRight(c.source.Endpoint, "/") + "/datastore_search"
 	requestURL, err := addQuery(endpoint, url.Values{"resource_id": {c.resourceID}, "limit": {"1"}})
@@ -571,6 +598,9 @@ func (c *ckan) Discover(ctx context.Context) (Schema, []byte, error) {
 	}
 	sample, sampleStatus, err := getJSON(ctx, c.client, requestURL)
 	if err != nil {
+		if csvURL != "" && ctx.Err() == nil {
+			return fallback()
+		}
 		return Schema{}, nil, err
 	}
 	var result struct {
@@ -583,13 +613,31 @@ func (c *ckan) Discover(ctx context.Context) (Schema, []byte, error) {
 		} `json:"result"`
 	}
 	if err = decode(sample, &result); err != nil {
+		if csvURL != "" {
+			return fallback()
+		}
 		return Schema{}, nil, err
 	}
 	if !result.Success {
+		if csvURL != "" {
+			return fallback()
+		}
 		return Schema{}, nil, &ProviderError{Kind: Malformed, Message: "CKAN datastore_search returned success=false"}
 	}
 	for _, field := range result.Result.Fields {
 		c.fields = append(c.fields, Field{Name: field.ID, Type: field.Type})
+	}
+	hasIdentity := false
+	for _, field := range c.fields {
+		if field.Name == "_id" {
+			hasIdentity = true
+		}
+	}
+	if !hasIdentity {
+		if csvURL != "" {
+			return fallback()
+		}
+		return Schema{}, nil, &ProviderError{Kind: Unsupported, Message: "CKAN DataStore has no _id field"}
 	}
 	schema.Fields = c.fields
 	schema.IdentityField = "_id"
@@ -598,8 +646,11 @@ func (c *ckan) Discover(ctx context.Context) (Schema, []byte, error) {
 	return schema, raw, nil
 }
 func (c *ckan) FetchPage(ctx context.Context, cursor string, limit int) (Page, error) {
+	if c.csv != nil {
+		return c.csv.page(cursor, limit)
+	}
 	if c.resourceID == "" {
-		return Page{}, &ProviderError{Kind: Unsupported, Message: "CKAN package has no active DataStore resource; CSV fallback is not implemented"}
+		return Page{}, &ProviderError{Kind: Unsupported, Message: "CKAN package has no usable DataStore or configured CSV resource"}
 	}
 	offset, err := parseOffset(cursor)
 	if err != nil {

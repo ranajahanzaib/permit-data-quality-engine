@@ -145,6 +145,7 @@ func main() {
 			fatal(e)
 		}
 		schema, raw, e := c.Discover(ctx)
+		connectors.Close(c)
 		if e != nil {
 			fatal(fmt.Errorf("%s: %w", id, e))
 		}
