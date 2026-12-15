@@ -1,0 +1,56 @@
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+import pytest
+
+from permitsignal_analytics import publisher
+from permitsignal_analytics.datasets import DATASETS
+from permitsignal_analytics.query_service import query, snapshots
+
+
+@pytest.mark.skipif(not os.getenv("TEST_ANALYTICS_DATABASE_URL"), reason="requires an isolated PostgreSQL test database")
+def test_publish_and_query_history(monkeypatch, tmp_path):
+    dsn = os.environ["TEST_ANALYTICS_DATABASE_URL"]
+    schema = "analytics_test_" + uuid4().hex
+    root = Path(__file__).resolve().parents[3]
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    try:
+        def scoped_connect(*args, **kwargs):
+            connection = psycopg.connect(*args, **kwargs)
+            connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+            return connection
+
+        with scoped_connect(dsn) as connection:
+            connection.execute((Path(__file__).parent / "analytics_fixture.sql").read_text())
+            connection.execute((root / "database/migrations/0010_analytics_history.sql").read_text())
+            connection.execute("UPDATE canonical_permits SET content_fingerprint='f2',record='{ \"fields\": { \"permit_number\": \"P2\" } }' WHERE source_id='city'")
+            connection.execute("UPDATE ingestion_runs SET state='running' WHERE source_id='city'")
+            connection.execute("UPDATE ingestion_runs SET state='succeeded' WHERE source_id='city'")
+        monkeypatch.setattr(publisher, "psycopg", SimpleNamespace(connect=scoped_connect))
+        snapshot = publisher.publish(dsn, tmp_path)
+        assert len(snapshots(tmp_path)) == 1
+        for name in DATASETS:
+            result = query(tmp_path, name, snapshot.name, "city", 100, 0)
+            assert result["items"], name
+            assert all("fields_json" not in row and "permit_fields_json" not in row for row in result["items"])
+        versions = query(tmp_path, "record_versions", snapshot.name, "city", 1, 0)
+        assert versions["nextOffset"] == 1
+        assert query(tmp_path, "record_versions", snapshot.name, "city", 1, 1)["items"]
+        summary = query(tmp_path, "source-summary", snapshot.name, "city", 10, 0)
+        assert summary["items"][0]["records"] == 1
+        changes = query(tmp_path, "schema_change_history", snapshot.name, "city", 10, 0)["items"]
+        assert changes[1]["risk"] == "breaking" and changes[1]["field_change_count"] == 1
+        assert not query(tmp_path, "canonical_permits", snapshot.name, "absent", 10, 0)["items"]
+        assert query(tmp_path, "duplicate_analysis", snapshot.name, "other", 10, 0)["items"][0]["source_id"] == "city"
+        with pytest.raises(ValueError):
+            query(tmp_path, "../../etc", snapshot.name, None, 10, 0)
+        with pytest.raises(ValueError):
+            query(tmp_path, "canonical_permits", "../escape", None, 10, 0)
+    finally:
+        with psycopg.connect(dsn, autocommit=True) as connection:
+            connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

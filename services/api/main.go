@@ -213,6 +213,8 @@ func main() {
 	mux.HandleFunc("GET /v1/reports/quality", s.qualityReport)
 	mux.HandleFunc("GET /v1/reports/snapshots", s.reportSnapshots)
 	mux.HandleFunc("GET /v1/reports/snapshots/{snapshotID}/{report}/{format}", s.downloadReport)
+	mux.HandleFunc("GET /v1/analytics/snapshots", s.analyticalSnapshots)
+	mux.HandleFunc("GET /v1/analytics/query/{dataset}", s.analyticalQuery)
 	mux.HandleFunc("GET /v1/schemas", s.schemaSnapshots)
 	mux.HandleFunc("GET /v1/schemas/{sourceID}/diff", s.schemaDiff)
 	mux.HandleFunc("GET /v1/geography", s.geographicCoverage)
