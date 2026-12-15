@@ -197,7 +197,8 @@ fn date_field(r: &CanonicalPermit, f: &str) -> Option<chrono::NaiveDate> {
         .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
 }
 fn decimal_field(r: &CanonicalPermit, f: &str) -> Option<f64> {
-    r.fields.get(f)?.as_str()?.parse().ok()
+    let value = r.fields.get(f)?;
+    value.as_f64().or_else(|| value.as_str()?.parse().ok())
 }
 
 #[cfg(test)]
@@ -264,3 +265,6 @@ mod tests {
         assert_eq!(missing.severity, Severity::Info);
     }
 }
+
+#[cfg(test)]
+mod properties;

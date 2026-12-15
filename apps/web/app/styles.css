@@ -2687,6 +2687,13 @@ button:disabled {
   font-size: 9px;
   line-height: 1.5;
 }
+.version,
+.count,
+.table-head,
+.connector small,
+.last-run small {
+  color: #a1b1bb;
+}
 @media (max-width: 760px) {
   .permit-toolbar {
     align-items: stretch;

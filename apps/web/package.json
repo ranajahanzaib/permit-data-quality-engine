@@ -14,9 +14,13 @@
     "react-dom": "latest"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.0",
     "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "typescript": "latest"
   }
 }

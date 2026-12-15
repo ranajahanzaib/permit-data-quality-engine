@@ -180,3 +180,6 @@ mod tests {
         assert_eq!(s.methodology_version, "profile-2");
     }
 }
+
+#[cfg(test)]
+mod properties;

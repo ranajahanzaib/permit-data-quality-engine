@@ -1,0 +1,99 @@
+import json
+from pathlib import Path
+import subprocess
+import time
+import unittest
+
+from permitsignal_analytics.publisher import publish
+from permitsignal_analytics.query_service import query
+from harness import CHICAGO, Fixture, ROOT, stop
+
+
+class PipelineIntegration(unittest.TestCase):
+    def test_ingestion_history_recovery_replay_and_publication(self):
+        with Fixture() as fixture:
+            first = fixture.ingest()
+            self.assertEqual(first["state"], "succeeded")
+            self.assertEqual(first["recordsProcessed"], 2)
+            self.assertEqual(fixture.query("SELECT count(*) FROM canonical_permits")[0][0], 2)
+
+            repeated = fixture.ingest()
+            self.assertEqual(repeated["recordsProcessed"], 2)
+            self.assertEqual(fixture.query("SELECT count(*) FROM canonical_permit_versions")[0][0], 2)
+
+            # A late change is recorded once, even when its source date is older.
+            fixture.rows["chicago"][0].update(permit_="P-1-UPDATED", issue_date="2020-01-01")
+            fixture.extra_column = True
+            fixture.rows["chicago"].append({"permit_": "missing identity"})
+            changed = fixture.ingest()
+            self.assertEqual(changed["recordsQuarantined"], 1)
+            self.assertEqual(fixture.query("SELECT count(*) FROM ingestion_dead_letter_records")[0][0], 1)
+            self.assertEqual(fixture.query("SELECT count(*) FROM canonical_permit_versions")[0][0], 3)
+            self.assertEqual(fixture.query("SELECT count(*) FROM schema_snapshots")[0][0], 2)
+
+            # A missing source row is not evidence of deletion.
+            fixture.rows["chicago"] = fixture.rows["chicago"][:1]
+            fixture.ingest()
+            self.assertEqual(fixture.query("SELECT count(*) FROM canonical_permits")[0][0], 2)
+
+            # A failed checkpoint write must roll back the page's canonical writes.
+            checkpoint = fixture.query("SELECT cursor,last_run_id FROM source_mode_checkpoints WHERE source_id=%s", (CHICAGO,))
+            fixture.execute("""CREATE FUNCTION fail_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+              BEGIN RAISE EXCEPTION 'injected checkpoint failure'; END $$;
+              CREATE TRIGGER fail_checkpoint BEFORE INSERT OR UPDATE ON source_mode_checkpoints
+              FOR EACH ROW EXECUTE FUNCTION fail_checkpoint();""")
+            fixture.rows["chicago"][0]["permit_"] = "SHOULD-ROLL-BACK"
+            failure = fixture.ingest(check=False)
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertEqual(fixture.query("SELECT cursor,last_run_id FROM source_mode_checkpoints WHERE source_id=%s", (CHICAGO,)), checkpoint)
+            self.assertEqual(fixture.query("SELECT permit_number FROM canonical_permits WHERE source_id=%s AND source_record_id='1'", (CHICAGO,))[0][0], "P-1-UPDATED")
+            fixture.execute("DROP TRIGGER fail_checkpoint ON source_mode_checkpoints; DROP FUNCTION fail_checkpoint()")
+
+            # An expired worker lease is recovered and the stored raw page is replayed.
+            options = json.dumps({"maxPages": 2, "pageSize": 100, "replayRunId": first["runId"]})
+            job = fixture.query("""INSERT INTO ingestion_jobs(source_id,state,lease_owner,lease_until,attempts,options)
+              VALUES(%s,'running','stopped-worker',now()-interval '1 minute',1,%s) RETURNING id""", (CHICAGO, options))[0][0]
+            worker = subprocess.Popen([str(fixture.tmp / "ingestion"), "worker", "--registry", str(fixture.registry)],
+                                      env=fixture.env, stdout=subprocess.DEVNULL)
+            try:
+                for _ in range(300):
+                    state, attempts = fixture.query("SELECT state,attempts FROM ingestion_jobs WHERE id=%s", (job,))[0]
+                    if state in ("succeeded", "failed", "cancelled"):
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(state, "succeeded", fixture.query("SELECT error_message FROM ingestion_jobs WHERE id=%s", (job,)))
+                self.assertEqual(attempts, 2)
+            finally:
+                stop(worker)
+            self.assertEqual(fixture.query("SELECT count(*) FROM ingestion_runs WHERE replay_of_run_id=%s AND state='succeeded'", (first["runId"],))[0][0], 1)
+            self.assertEqual(fixture.query("SELECT cursor,last_run_id FROM source_mode_checkpoints WHERE source_id=%s", (CHICAGO,)), checkpoint)
+            self.assertEqual(fixture.query("SELECT permit_number FROM canonical_permits WHERE source_id=%s AND source_record_id='1'", (CHICAGO,))[0][0], "P-1")
+
+            # Removing a mapped field preserves the new schema and records the missing value.
+            fixture.drop_permit_column = True
+            del fixture.rows["chicago"][0]["permit_"]
+            fixture.ingest()
+            self.assertEqual(fixture.query("SELECT count(*) FROM schema_snapshots")[0][0], 3)
+            self.assertIsNone(fixture.query("SELECT permit_number FROM canonical_permits WHERE source_id=%s AND source_record_id='1'", (CHICAGO,))[0][0])
+
+            profile = json.loads((ROOT / "configs/confidence-profiles/default.v1.json").read_text())
+            profile["version"] = "1.1.0"
+            profile_path = fixture.tmp / "profile.json"
+            profile_path.write_text(json.dumps(profile))
+            fixture.command("rescore", "--profile", str(profile_path), CHICAGO)
+            self.assertGreater(fixture.query("SELECT count(*) FROM record_confidence_snapshots WHERE methodology_version='1.1.0'")[0][0], 0)
+
+            output = fixture.tmp / "snapshots"
+            snapshot = publish(fixture.dsn, output)
+            manifest = json.loads((snapshot / "manifest.json").read_text())
+            self.assertEqual(manifest["recordCount"], 2)
+            rows = query(output, "canonical_permits", snapshot.name, CHICAGO, 100, 0)
+            self.assertEqual(len(rows["items"]), 2)
+            self.assertTrue(all((snapshot / item["path"]).is_file() for item in manifest["artifacts"]))
+            second = publish(fixture.dsn, output)
+            self.assertNotEqual(snapshot, second)
+            self.assertEqual(len(query(output, "canonical_permits", snapshot.name, CHICAGO, 100, 0)["items"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

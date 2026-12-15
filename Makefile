@@ -1,4 +1,4 @@
-.PHONY: alerts setup dev dev-web down migrate seed ingest worker analytics analytics-api reports rescore storage test-confidence-sql test-dead-letters-sql test-storage-sql test build
+.PHONY: alerts setup dev dev-web down migrate seed ingest worker analytics analytics-api reports rescore storage test-confidence-sql test-dead-letters-sql test-storage-sql test build test-engine-build test-contracts test-integration test-browser benchmark
 
 -include .env
 
@@ -116,3 +116,21 @@ test-dead-letters-sql:
 
 test-storage-sql:
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal < tests/sql/pipeline_storage.sql
+
+test-engine-build:
+	cargo build --manifest-path engines/quality-engine/Cargo.toml --locked -p quality-engine-server
+
+test-contracts: test-engine-build
+	node --test tests/contracts/*.test.mjs
+
+test-integration: test-engine-build
+	cd services/analytics && UV_CACHE_DIR=$(CURDIR)/.cache/uv uv run --locked python ../../tests/integration/test_pipeline.py
+
+test-browser:
+	cd apps/web && NEXT_TELEMETRY_DISABLED=1 pnpm build --webpack
+	cd apps/web && pnpm exec playwright test
+
+benchmark:
+	cargo run --release --locked --manifest-path engines/quality-engine/Cargo.toml -p quality-engine-server --example benchmark
+	$(MAKE) test-engine-build
+	cd services/analytics && UV_CACHE_DIR=$(CURDIR)/.cache/uv uv run --locked python ../../tests/performance/benchmark.py
