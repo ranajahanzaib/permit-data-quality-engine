@@ -158,7 +158,15 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 			err = errors.Join(err, fmt.Errorf("finalize ingestion run: %w", finalizeErr))
 		}
 	}()
-	schema, metadata, err := c.Discover(ctx)
+	type discoveryResult struct {
+		schema   connectors.Schema
+		metadata []byte
+	}
+	discovered, err := measureStage(ctx, pool, runID.String(), "discover", 0, func() (discoveryResult, stageCounts, error) {
+		schema, metadata, e := c.Discover(ctx)
+		return discoveryResult{schema, metadata}, stageCounts{}, e
+	})
+	schema, metadata := discovered.schema, discovered.metadata
 	if err != nil {
 		return result, err
 	}
@@ -184,7 +192,10 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 	}
 	quality := &http.Client{Timeout: 30 * time.Second}
 	for pageNo := 1; pageNo <= cfg.MaxPages; pageNo++ {
-		page, e := c.FetchPage(ctx, cursor, cfg.PageSize)
+		page, e := measureStage(ctx, pool, runID.String(), "fetch", pageNo, func() (connectors.Page, stageCounts, error) {
+			page, e := c.FetchPage(ctx, cursor, cfg.PageSize)
+			return page, stageCounts{records: len(page.Records)}, e
+		})
 		if e != nil {
 			err = e
 			return result, err
@@ -204,118 +215,125 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 		key := fmt.Sprintf("%s/%s/page-%06d.%s", source.ID, runID.String(), pageNo, extension)
 		digest := sha256.Sum256(page.Raw)
 		checksum := hex.EncodeToString(digest[:])
-		if _, e = s3.PutObject(ctx, cfg.S3Bucket, key, bytes.NewReader(page.Raw), int64(len(page.Raw)), minio.PutObjectOptions{ContentType: mediaType, UserMetadata: map[string]string{"sha256": checksum, "source-id": source.ID}}); e != nil {
-			err = e
-			return result, err
-		}
-		tx, e := pool.Begin(ctx)
+		_, e = measureStage(ctx, pool, runID.String(), "upload", pageNo, func() (struct{}, stageCounts, error) {
+			_, uploadErr := s3.PutObject(ctx, cfg.S3Bucket, key, bytes.NewReader(page.Raw), int64(len(page.Raw)), minio.PutObjectOptions{ContentType: mediaType, UserMetadata: map[string]string{"sha256": checksum, "source-id": source.ID}})
+			return struct{}{}, stageCounts{records: len(page.Records)}, uploadErr
+		})
 		if e != nil {
 			err = e
 			return result, err
 		}
-		var rawArtifactID int64
 		pageProcessed, pageQuarantined := 0, 0
-		e = tx.QueryRow(ctx, `INSERT INTO raw_artifacts(run_id,source_id,object_key,sha256,byte_length,page_number,media_type,identity_field) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, runID, source.ID, key, checksum, len(page.Raw), pageNo, mediaType, schema.IdentityField).Scan(&rawArtifactID)
-		for rowIndex, row := range page.Records {
+		_, e = measureStage(ctx, pool, runID.String(), "process_commit", pageNo, func() (struct{}, stageCounts, error) {
+			tx, e := pool.Begin(ctx)
 			if e != nil {
-				break
+				return struct{}{}, stageCounts{records: len(page.Records)}, e
 			}
-			recordID, valid := sourceRecordIdentity(row, schema.IdentityField)
-			if !valid {
-				e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "invalid_identity")
-				if e == nil {
-					pageQuarantined++
+			var rawArtifactID int64
+
+			e = tx.QueryRow(ctx, `INSERT INTO raw_artifacts(run_id,source_id,object_key,sha256,byte_length,page_number,media_type,identity_field) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, runID, source.ID, key, checksum, len(page.Raw), pageNo, mediaType, schema.IdentityField).Scan(&rawArtifactID)
+			for rowIndex, row := range page.Records {
+				if e != nil {
+					break
 				}
-				continue
-			}
-			body, _ := json.Marshal(map[string]any{"source_id": source.ID, "municipality_id": strings.ToLower(strings.ReplaceAll(source.Municipality, " ", "-")), "source_record_id": recordID, "raw_record": row})
-			if len(body) > 2_000_000 {
-				e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "quality_payload_too_large")
-				if e == nil {
-					pageQuarantined++
+				recordID, valid := sourceRecordIdentity(row, schema.IdentityField)
+				if !valid {
+					e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "invalid_identity")
+					if e == nil {
+						pageQuarantined++
+					}
+					continue
 				}
-				continue
-			}
-			request, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(cfg.QualityURL, "/")+"/v1/process", bytes.NewReader(body))
-			if reqErr != nil {
-				e = reqErr
-				break
-			}
-			request.Header.Set("Content-Type", "application/json")
-			response, reqErr := quality.Do(request)
-			if reqErr != nil {
-				if ctx.Err() != nil {
-					e = ctx.Err()
-				} else {
-					e = fmt.Errorf("%w: request failed", errQualityUnavailable)
+				body, _ := json.Marshal(map[string]any{"source_id": source.ID, "municipality_id": strings.ToLower(strings.ReplaceAll(source.Municipality, " ", "-")), "source_record_id": recordID, "raw_record": row})
+				if len(body) > 2_000_000 {
+					e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "quality_payload_too_large")
+					if e == nil {
+						pageQuarantined++
+					}
+					continue
 				}
-				break
-			}
-			if response.StatusCode == http.StatusRequestEntityTooLarge {
+				request, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(cfg.QualityURL, "/")+"/v1/process", bytes.NewReader(body))
+				if reqErr != nil {
+					e = reqErr
+					break
+				}
+				request.Header.Set("Content-Type", "application/json")
+				response, reqErr := quality.Do(request)
+				if reqErr != nil {
+					if ctx.Err() != nil {
+						e = ctx.Err()
+					} else {
+						e = fmt.Errorf("%w: request failed", errQualityUnavailable)
+					}
+					break
+				}
+				if response.StatusCode == http.StatusRequestEntityTooLarge {
+					response.Body.Close()
+					e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "quality_payload_too_large")
+					if e == nil {
+						pageQuarantined++
+					}
+					continue
+				}
+				if response.StatusCode < 200 || response.StatusCode >= 300 {
+					response.Body.Close()
+					if response.StatusCode == 429 || response.StatusCode >= 500 {
+						e = fmt.Errorf("%w: HTTP %d", errQualityUnavailable, response.StatusCode)
+					} else {
+						e = fmt.Errorf("quality engine returned HTTP %d", response.StatusCode)
+					}
+					break
+				}
+				var processed canonicalResponse
+				responseBytes, decodeErr := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
 				response.Body.Close()
-				e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "quality_payload_too_large")
+				if decodeErr == nil && len(responseBytes) > 2<<20 {
+					e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "quality_payload_too_large")
+					if e == nil {
+						pageQuarantined++
+					}
+					continue
+				}
+				if decodeErr == nil {
+					decodeErr = json.Unmarshal(responseBytes, &processed)
+				}
+				if decodeErr != nil {
+					e = decodeErr
+					break
+				}
+				var identity canonicalIdentity
+				if e = json.Unmarshal(processed.Record, &identity); e != nil {
+					break
+				}
+				if identity.SourceRecordID != recordID {
+					e = fmt.Errorf("quality engine identity mismatch")
+					break
+				}
+				_, e = tx.Exec(ctx, `INSERT INTO canonical_permits(source_id,source_record_id,municipality_id,permit_number,content_fingerprint,mapping_version,contract_version,record,violations,confidence,last_run_id,raw_artifact_id,geom) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,permitsignal_safe_point($8::jsonb #>> '{fields,longitude}',$8::jsonb #>> '{fields,latitude}')) ON CONFLICT(source_id,source_record_id) DO UPDATE SET municipality_id=excluded.municipality_id,permit_number=excluded.permit_number,content_fingerprint=excluded.content_fingerprint,mapping_version=excluded.mapping_version,contract_version=excluded.contract_version,record=excluded.record,violations=excluded.violations,confidence=excluded.confidence,last_seen_at=now(),last_run_id=excluded.last_run_id,raw_artifact_id=excluded.raw_artifact_id,geom=excluded.geom`, source.ID, recordID, identity.MunicipalityID, identity.PermitNumber, identity.ContentFingerprint, identity.MappingVersion, identity.ContractVersion, []byte(processed.Record), coalesceJSON(processed.Violations), coalesceJSON(processed.Confidence), runID, rawArtifactID)
 				if e == nil {
-					pageQuarantined++
+					pageProcessed++
 				}
-				continue
 			}
-			if response.StatusCode < 200 || response.StatusCode >= 300 {
-				response.Body.Close()
-				if response.StatusCode == 429 || response.StatusCode >= 500 {
-					e = fmt.Errorf("%w: HTTP %d", errQualityUnavailable, response.StatusCode)
-				} else {
-					e = fmt.Errorf("quality engine returned HTTP %d", response.StatusCode)
-				}
-				break
-			}
-			var processed canonicalResponse
-			responseBytes, decodeErr := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
-			response.Body.Close()
-			if decodeErr == nil && len(responseBytes) > 2<<20 {
-				e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "quality_payload_too_large")
-				if e == nil {
-					pageQuarantined++
-				}
-				continue
-			}
-			if decodeErr == nil {
-				decodeErr = json.Unmarshal(responseBytes, &processed)
-			}
-			if decodeErr != nil {
-				e = decodeErr
-				break
-			}
-			var identity canonicalIdentity
-			if e = json.Unmarshal(processed.Record, &identity); e != nil {
-				break
-			}
-			if identity.SourceRecordID != recordID {
-				e = fmt.Errorf("quality engine identity mismatch")
-				break
-			}
-			_, e = tx.Exec(ctx, `INSERT INTO canonical_permits(source_id,source_record_id,municipality_id,permit_number,content_fingerprint,mapping_version,contract_version,record,violations,confidence,last_run_id,raw_artifact_id,geom) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,permitsignal_safe_point($8::jsonb #>> '{fields,longitude}',$8::jsonb #>> '{fields,latitude}')) ON CONFLICT(source_id,source_record_id) DO UPDATE SET municipality_id=excluded.municipality_id,permit_number=excluded.permit_number,content_fingerprint=excluded.content_fingerprint,mapping_version=excluded.mapping_version,contract_version=excluded.contract_version,record=excluded.record,violations=excluded.violations,confidence=excluded.confidence,last_seen_at=now(),last_run_id=excluded.last_run_id,raw_artifact_id=excluded.raw_artifact_id,geom=excluded.geom`, source.ID, recordID, identity.MunicipalityID, identity.PermitNumber, identity.ContentFingerprint, identity.MappingVersion, identity.ContractVersion, []byte(processed.Record), coalesceJSON(processed.Violations), coalesceJSON(processed.Confidence), runID, rawArtifactID)
-			if e == nil {
-				pageProcessed++
-			}
-		}
-		if e != nil {
-			_ = tx.Rollback(ctx)
-			err = e
-			return result, err
-		}
-		if _, e = tx.Exec(ctx, `INSERT INTO source_mode_checkpoints(source_id,checkpoint_key,cursor,last_run_id,updated_at) VALUES($1,$2,$3,$4,now()) ON CONFLICT(source_id,checkpoint_key) DO UPDATE SET cursor=excluded.cursor,last_run_id=excluded.last_run_id,updated_at=now()`, source.ID, checkpointKey, page.NextCursor, runID); e != nil {
-			_ = tx.Rollback(ctx)
-			err = e
-			return result, err
-		}
-		if syncMode == "snapshot" {
-			if _, e = tx.Exec(ctx, `INSERT INTO source_checkpoints(source_id,cursor,last_run_id,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT(source_id) DO UPDATE SET cursor=excluded.cursor,last_run_id=excluded.last_run_id,updated_at=now()`, source.ID, page.NextCursor, runID); e != nil {
+			if e != nil {
 				_ = tx.Rollback(ctx)
-				err = e
-				return result, err
+				return struct{}{}, stageCounts{records: len(page.Records)}, e
 			}
-		}
-		if e = tx.Commit(ctx); e != nil {
+			if _, e = tx.Exec(ctx, `INSERT INTO source_mode_checkpoints(source_id,checkpoint_key,cursor,last_run_id,updated_at) VALUES($1,$2,$3,$4,now()) ON CONFLICT(source_id,checkpoint_key) DO UPDATE SET cursor=excluded.cursor,last_run_id=excluded.last_run_id,updated_at=now()`, source.ID, checkpointKey, page.NextCursor, runID); e != nil {
+				_ = tx.Rollback(ctx)
+				return struct{}{}, stageCounts{records: len(page.Records)}, e
+			}
+			if syncMode == "snapshot" {
+				if _, e = tx.Exec(ctx, `INSERT INTO source_checkpoints(source_id,cursor,last_run_id,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT(source_id) DO UPDATE SET cursor=excluded.cursor,last_run_id=excluded.last_run_id,updated_at=now()`, source.ID, page.NextCursor, runID); e != nil {
+					_ = tx.Rollback(ctx)
+					return struct{}{}, stageCounts{records: len(page.Records)}, e
+				}
+			}
+			if e = tx.Commit(ctx); e != nil {
+				return struct{}{}, stageCounts{records: len(page.Records)}, e
+			}
+			return struct{}{}, stageCounts{records: len(page.Records), processed: pageProcessed, quarantined: pageQuarantined}, nil
+		})
+		if e != nil {
 			err = e
 			return result, err
 		}

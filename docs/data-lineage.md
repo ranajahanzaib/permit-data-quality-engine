@@ -28,7 +28,7 @@ sequenceDiagram
   W->>D: Finish run
 ```
 
-Object upload precedes the database transaction. A failed transaction can leave an unreferenced object; automatic reconciliation is not implemented. Record and checkpoint changes for a page commit together. Checkpoints are scoped to the source and synchronization mode. Full refresh does not infer deletions from missing records.
+Object upload precedes the database transaction. A failed transaction can leave an unreferenced object; the [storage maintenance command](pipeline-storage.md) can reconcile unreferenced objects and apply raw retention. Record and checkpoint changes for a page commit together. Checkpoints are scoped to the source and synchronization mode. Full refresh does not infer deletions from missing records.
 
 ## Inspect and replay
 

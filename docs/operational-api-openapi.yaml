@@ -115,6 +115,16 @@ paths:
         "400": { description: Invalid filter }
         "401": { description: Authentication required }
         "503": { description: Dead-letter storage unavailable }
+  /v1/runs/{runID}/stages:
+    get:
+      summary: Read execution stages for a run
+      parameters:
+        - { name: runID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Stage status, timings, counts and throughput }
+        "400": { description: Invalid run identifier }
+        "401": { description: Authentication required }
+        "503": { description: Stage history unavailable }
   /v1/overview:
     get:
       summary: Read persisted source, permit, run, and confidence totals

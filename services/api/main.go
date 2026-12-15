@@ -202,6 +202,7 @@ func main() {
 	mux.HandleFunc("GET /metrics", metrics)
 	mux.HandleFunc("GET /v1/overview", s.overview)
 	mux.HandleFunc("GET /v1/runs", s.runs)
+	mux.HandleFunc("GET /v1/runs/{runID}/stages", s.runStages)
 	mux.HandleFunc("POST /v1/runs/{runID}/replay", s.enqueueReplay)
 	mux.HandleFunc("GET /v1/permits", s.permits)
 	mux.HandleFunc("GET /v1/permits/export.csv", s.exportPermitsCSV)
@@ -366,8 +367,11 @@ func (s *server) enqueueReplay(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	var sourceID string
-	var hasArtifacts bool
-	err = tx.QueryRow(ctx, `SELECT r.source_id,EXISTS(SELECT 1 FROM raw_artifacts a WHERE a.run_id=r.id) FROM ingestion_runs r JOIN sources s ON s.id=r.source_id WHERE r.id=$1 AND s.enabled FOR UPDATE OF s`, runID).Scan(&sourceID, &hasArtifacts)
+	var hasArtifacts, unavailable bool
+	err = tx.QueryRow(ctx, `SELECT r.source_id,EXISTS(SELECT 1 FROM raw_artifacts a WHERE a.run_id=r.id),
+	  EXISTS(SELECT 1 FROM (SELECT deleted_at,deletion_requested_at FROM raw_artifacts WHERE run_id=r.id ORDER BY page_number LIMIT $2) pages
+	    WHERE deleted_at IS NOT NULL OR deletion_requested_at IS NOT NULL)
+	  FROM ingestion_runs r JOIN sources s ON s.id=r.source_id WHERE r.id=$1 AND s.enabled FOR UPDATE OF s`, runID, request.MaxPages).Scan(&sourceID, &hasArtifacts, &unavailable)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, 404, "run not found or source disabled")
 		return
@@ -378,6 +382,10 @@ func (s *server) enqueueReplay(w http.ResponseWriter, r *http.Request) {
 	}
 	if !hasArtifacts {
 		writeError(w, 409, "source run has no immutable raw pages to replay")
+		return
+	}
+	if unavailable {
+		writeError(w, 409, "source run contains raw pages removed by retention")
 		return
 	}
 	var active bool
@@ -1166,7 +1174,7 @@ func (s *server) recordLineage(w http.ResponseWriter, r *http.Request) {
 	 (SELECT COALESCE(jsonb_object_agg(k,jsonb_build_object('sourceField',v->>'source_field','transformationId',v->>'transformation_id','mappingVersion',v->>'mapping_version')),'{}'::jsonb) FROM jsonb_each(COALESCE(p.record->'field_lineage','{}'::jsonb)) AS f(k,v)),
 	 'violations',(SELECT COALESCE(jsonb_agg(jsonb_build_object('ruleId',v->>'rule_id','ruleVersion',v->>'rule_version','severity',v->>'severity','field',v->>'field','expected',v->>'expected','explanation',v->>'explanation','resolutionStatus',v->>'resolution_status')),'[]'::jsonb) FROM jsonb_array_elements(COALESCE(p.violations,'[]'::jsonb)) AS v),
 	 'confidence',jsonb_build_object('score',p.confidence->'score','provenance',p.confidence->'provenance','completeness',p.confidence->'completeness','validation',p.confidence->'validation','freshness',p.confidence->'freshness','methodologyVersion',COALESCE(p.confidence->>'methodology_version',p.confidence->>'methodologyVersion'))),
-	 CASE WHEN a.id IS NULL THEN NULL ELSE jsonb_build_object('id',a.id,'runId',a.run_id,'sourceId',a.source_id,'objectKey',a.object_key,'sha256',a.sha256,'byteLength',a.byte_length,'pageNumber',a.page_number,'createdAt',a.created_at) END,
+	 CASE WHEN a.id IS NULL THEN NULL ELSE jsonb_build_object('id',a.id,'runId',a.run_id,'sourceId',a.source_id,'objectKey',a.object_key,'sha256',a.sha256,'byteLength',a.byte_length,'pageNumber',a.page_number,'createdAt',a.created_at,'deletionRequestedAt',a.deletion_requested_at,'deletedAt',a.deleted_at) END,
 	 jsonb_build_object('id',pr.id,'sourceId',pr.source_id,'mode',pr.mode,'state',pr.state,'startedAt',pr.started_at,'finishedAt',pr.finished_at,'replayOfRunId',pr.replay_of_run_id),
 	 CASE WHEN ar.id IS NULL THEN NULL ELSE jsonb_build_object('id',ar.id,'sourceId',ar.source_id,'mode',ar.mode,'state',ar.state,'startedAt',ar.started_at,'finishedAt',ar.finished_at,'replayOfRunId',ar.replay_of_run_id) END
 	 FROM canonical_permits p

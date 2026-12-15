@@ -15,7 +15,7 @@ Start with `docker compose ps`, the [health checks](observability.md) and the af
 - **Identity is unverified** — Review the provider schema and stable record key. Socrata requires a reviewed registry identity; CKAN requires DataStore `_id` or an explicitly configured CSV identity. Do not substitute a permit number without checking uniqueness and stability.
 - **Queued job stays queued** — Start `make worker` and check its database, S3 and quality service settings. A running job for the same source can delay a queued job. Check the job's lease and cancellation state.
 - **Quality service errors** — Check the quality engine health route and `QUALITY_ENGINE_URL`. Verify that the registry points to a mapping with the matching source ID and supported target names.
-- **Object store errors** — Check the SeaweedFS container, endpoint, bucket and credentials. Failed database transactions can leave uploaded objects without references. Automatic reconciliation is unavailable.
+- **Object store errors** — Check the SeaweedFS container, endpoint, bucket and credentials. Failed database transactions can leave uploaded objects without references. Use the [storage reconciliation workflow](pipeline-storage.md) to inspect and remove eligible orphans.
 
 ## Data and replay
 

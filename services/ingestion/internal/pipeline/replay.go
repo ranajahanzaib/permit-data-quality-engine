@@ -68,6 +68,15 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 	if originalSource != source.ID {
 		return result, fmt.Errorf("source run does not belong to source %s", source.ID)
 	}
+	var unavailable bool
+	if err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM (
+	  SELECT deleted_at,deletion_requested_at FROM raw_artifacts WHERE run_id=$1 ORDER BY page_number LIMIT $2
+	  ) pages WHERE deleted_at IS NOT NULL OR deletion_requested_at IS NOT NULL)`, originalID, maxPages).Scan(&unavailable); err != nil {
+		return result, err
+	}
+	if unavailable {
+		return result, fmt.Errorf("source run contains raw pages removed by retention")
+	}
 	if metadataHash == "" || len(metadata) == 0 {
 		return result, fmt.Errorf("source run has no stored metadata snapshot")
 	}
@@ -110,7 +119,7 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 	if err = pool.QueryRow(ctx, `SELECT count(*) FROM raw_artifacts WHERE run_id=$1`, originalID).Scan(&totalArtifacts); err != nil {
 		return result, err
 	}
-	rows, err := pool.Query(ctx, `SELECT object_key,sha256,byte_length,page_number,id,media_type,identity_field FROM raw_artifacts WHERE run_id=$1 ORDER BY page_number LIMIT $2`, originalID, maxPages)
+	rows, err := pool.Query(ctx, `SELECT object_key,sha256,byte_length,page_number,id,media_type,identity_field,(deleted_at IS NOT NULL OR deletion_requested_at IS NOT NULL) FROM raw_artifacts WHERE run_id=$1 ORDER BY page_number LIMIT $2`, originalID, maxPages)
 	if err != nil {
 		return result, err
 	}
@@ -121,11 +130,12 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 		id            int64
 		mediaType     string
 		identity      *string
+		deleted       bool
 	}
 	artifacts := make([]artifact, 0, maxPages)
 	for rows.Next() {
 		var a artifact
-		if err = rows.Scan(&a.key, &a.checksum, &a.length, &a.page, &a.id, &a.mediaType, &a.identity); err != nil {
+		if err = rows.Scan(&a.key, &a.checksum, &a.length, &a.page, &a.id, &a.mediaType, &a.identity, &a.deleted); err != nil {
 			rows.Close()
 			return result, err
 		}
@@ -141,74 +151,90 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 	}
 	quality := &http.Client{Timeout: 30 * time.Second}
 	for _, a := range artifacts {
-		if a.length < 1 || a.length > 8<<20 {
-			return result, fmt.Errorf("raw artifact page %d has invalid byte length", a.page)
-		}
-		object, getErr := s3.GetObject(ctx, cfg.S3Bucket, a.key, minio.GetObjectOptions{})
-		if getErr != nil {
-			return result, fmt.Errorf("read raw artifact page %d: %w", a.page, getErr)
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(object, (8<<20)+1))
-		closeErr := object.Close()
-		if readErr != nil {
-			return result, fmt.Errorf("read raw artifact page %d: %w", a.page, readErr)
-		}
-		if closeErr != nil {
-			return result, fmt.Errorf("close raw artifact page %d: %w", a.page, closeErr)
-		}
-		if int64(len(raw)) != a.length {
-			return result, fmt.Errorf("raw artifact page %d length mismatch", a.page)
-		}
-		digest := sha256.Sum256(raw)
-		if !strings.EqualFold(hex.EncodeToString(digest[:]), a.checksum) {
-			return result, fmt.Errorf("raw artifact page %d checksum mismatch", a.page)
-		}
-		var records []connectors.Record
-		var decodeErr error
-		if source.Provider == "CKAN" && a.mediaType == "text/csv" {
-			records, decodeErr = connectors.DecodeCSVPage(raw)
-		} else {
-			records, decodeErr = connectors.DecodeRawPage(source.Provider, raw)
-		}
 		pageIdentity := identityField
 		if a.identity != nil && *a.identity != "" {
 			pageIdentity = *a.identity
 		}
-		if decodeErr != nil {
-			return result, fmt.Errorf("decode raw artifact page %d: %w", a.page, decodeErr)
-		}
-		tx, beginErr := pool.Begin(ctx)
-		if beginErr != nil {
-			return result, beginErr
+		records, readStageErr := measureStage(ctx, pool, runID.String(), "replay_read", a.page, func() ([]connectors.Record, stageCounts, error) {
+			if a.deleted {
+				return nil, stageCounts{}, fmt.Errorf("raw artifact page %d has been removed by retention", a.page)
+			}
+			if a.length < 1 || a.length > 8<<20 {
+				return nil, stageCounts{}, fmt.Errorf("raw artifact page %d has invalid byte length", a.page)
+			}
+			object, getErr := s3.GetObject(ctx, cfg.S3Bucket, a.key, minio.GetObjectOptions{})
+			if getErr != nil {
+				return nil, stageCounts{}, fmt.Errorf("read raw artifact page %d: %w", a.page, getErr)
+			}
+			raw, readErr := io.ReadAll(io.LimitReader(object, (8<<20)+1))
+			closeErr := object.Close()
+			if readErr != nil {
+				return nil, stageCounts{}, fmt.Errorf("read raw artifact page %d: %w", a.page, readErr)
+			}
+			if closeErr != nil {
+				return nil, stageCounts{}, fmt.Errorf("close raw artifact page %d: %w", a.page, closeErr)
+			}
+			if int64(len(raw)) != a.length {
+				return nil, stageCounts{}, fmt.Errorf("raw artifact page %d length mismatch", a.page)
+			}
+			digest := sha256.Sum256(raw)
+			if !strings.EqualFold(hex.EncodeToString(digest[:]), a.checksum) {
+				return nil, stageCounts{}, fmt.Errorf("raw artifact page %d checksum mismatch", a.page)
+			}
+			var records []connectors.Record
+			var decodeErr error
+			if source.Provider == "CKAN" && a.mediaType == "text/csv" {
+				records, decodeErr = connectors.DecodeCSVPage(raw)
+			} else {
+				records, decodeErr = connectors.DecodeRawPage(source.Provider, raw)
+			}
+			if decodeErr != nil {
+				return nil, stageCounts{}, fmt.Errorf("decode raw artifact page %d: %w", a.page, decodeErr)
+			}
+			return records, stageCounts{records: len(records)}, nil
+		})
+		if readStageErr != nil {
+			return result, readStageErr
 		}
 		pageProcessed, pageQuarantined := 0, 0
-		for rowIndex, row := range records {
-			if _, valid := sourceRecordIdentity(row, pageIdentity); !valid {
-				err = recordDeadLetter(ctx, tx, source.ID, runID.String(), a.id, rowIndex, "invalid_identity")
-				if err != nil {
+		_, stageErr := measureStage(ctx, pool, runID.String(), "replay_process", a.page, func() (struct{}, stageCounts, error) {
+			tx, beginErr := pool.Begin(ctx)
+			if beginErr != nil {
+				return struct{}{}, stageCounts{records: len(records)}, beginErr
+			}
+
+			for rowIndex, row := range records {
+				if _, valid := sourceRecordIdentity(row, pageIdentity); !valid {
+					err = recordDeadLetter(ctx, tx, source.ID, runID.String(), a.id, rowIndex, "invalid_identity")
+					if err != nil {
+						break
+					}
+					pageQuarantined++
+					continue
+				}
+				if err = processReplayRecord(ctx, tx, quality, cfg.QualityURL, source, pageIdentity, runID, a.id, row); err != nil {
+					if errors.Is(err, errRecordTooLarge) {
+						err = recordDeadLetter(ctx, tx, source.ID, runID.String(), a.id, rowIndex, "quality_payload_too_large")
+						if err == nil {
+							pageQuarantined++
+							continue
+						}
+					}
 					break
 				}
-				pageQuarantined++
-				continue
+				pageProcessed++
 			}
-			if err = processReplayRecord(ctx, tx, quality, cfg.QualityURL, source, pageIdentity, runID, a.id, row); err != nil {
-				if errors.Is(err, errRecordTooLarge) {
-					err = recordDeadLetter(ctx, tx, source.ID, runID.String(), a.id, rowIndex, "quality_payload_too_large")
-					if err == nil {
-						pageQuarantined++
-						continue
-					}
-				}
-				break
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				return struct{}{}, stageCounts{records: len(records)}, err
 			}
-			pageProcessed++
-		}
-		if err != nil {
-			_ = tx.Rollback(ctx)
-			return result, err
-		}
-		if err = tx.Commit(ctx); err != nil {
-			return result, err
+			if err = tx.Commit(ctx); err != nil {
+				return struct{}{}, stageCounts{records: len(records)}, err
+			}
+			return struct{}{}, stageCounts{records: len(records), processed: pageProcessed, quarantined: pageQuarantined}, nil
+		})
+		if stageErr != nil {
+			return result, stageErr
 		}
 		result.Processed += pageProcessed
 		result.Quarantined += pageQuarantined

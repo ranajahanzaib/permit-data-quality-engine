@@ -207,6 +207,14 @@ func claimJob(ctx context.Context, pool *pgxpool.Pool, workerID string) (Job, bo
 		return Job{}, false, err
 	}
 	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `UPDATE pipeline_stages s SET status=CASE WHEN j.cancel_requested_at IS NULL THEN 'failed' ELSE 'cancelled' END,
+	  finished_at=now(),duration_ms=greatest(0,extract(epoch FROM (now()-s.started_at))*1000)::bigint,
+	  error_class=CASE WHEN j.cancel_requested_at IS NULL THEN 'worker_lease_expired' ELSE 'cancelled' END
+	  FROM ingestion_runs r JOIN ingestion_jobs j ON j.id=r.job_id
+	  WHERE s.run_id=r.id AND s.status='running' AND r.state='running' AND j.state='running' AND j.lease_until<now()`)
+	if err != nil {
+		return Job{}, false, err
+	}
 	_, err = tx.Exec(ctx, `UPDATE ingestion_runs r SET state=CASE WHEN j.cancel_requested_at IS NULL THEN 'failed' ELSE 'cancelled' END,finished_at=now(),error_class=CASE WHEN j.cancel_requested_at IS NULL THEN 'worker_lease_expired' ELSE 'cancelled' END,error_message='worker lease expired before run completion' FROM ingestion_jobs j WHERE r.job_id=j.id AND r.state='running' AND j.state='running' AND j.lease_until < now()`)
 	if err != nil {
 		return Job{}, false, err
