@@ -47,7 +47,7 @@ Local Compose startup, migrations, bounded Chicago ingestion and replay, API-que
 
 ## Scope and limitations
 
-Municipal boundary checks are unavailable because reviewed boundary datasets are not configured. No source-specific incremental cursor has been verified. Field-level redaction, deployment to Cloudflare R2, distributed tracing, full Prometheus/Grafana dashboards, an offline demonstration dataset, source editing, analytical query endpoints, advanced PDF/Parquet reports, and several workspace workflows are outside the current implementation. The interface does not merge duplicate records. Confidence is a versioned data-quality score, not a calibrated probability. Record and source score history and explicit rescoring are documented in the [confidence methodology](docs/confidence-methodology.md). Alert delivery and incidents beyond worker failures are not implemented. See [architecture](docs/architecture.md), [source terms and data handling](docs/data-sources.md), [geographic coverage](docs/geographic-coverage.md), and [security status](docs/security.md).
+Municipal boundary checks are unavailable because reviewed boundary datasets are not configured. No source-specific incremental cursor has been verified. Field-level redaction, deployment to Cloudflare R2, distributed tracing, full Prometheus/Grafana dashboards, an offline demonstration dataset, source editing, analytical query endpoints, and several workspace workflows are outside the current implementation. The interface does not merge duplicate records. Confidence is a versioned data-quality score, not a calibrated probability. Record and source score history and explicit rescoring are documented in the [confidence methodology](docs/confidence-methodology.md). Alert delivery and incidents beyond worker failures are not implemented. See [architecture](docs/architecture.md), [source terms and data handling](docs/data-sources.md), [geographic coverage](docs/geographic-coverage.md), and [security status](docs/security.md).
 
 ## Run locally
 
@@ -93,6 +93,7 @@ The backfill key is stable across retries; an omitted key is deterministically d
 - [Architecture](docs/architecture.md) and [connector development](docs/connector-development.md)
 - [Canonical schema](docs/canonical-schema.md) and [data lineage](docs/data-lineage.md)
 - [Analytical storage](docs/analytical-storage.md) and [benchmarks](docs/benchmarks.md)
+- [Quality report snapshots](docs/quality-reports.md)
 - [Pipeline stages and raw storage lifecycle](docs/pipeline-storage.md)
 - [Connector resilience and dead letters](docs/connector-resilience.md)
 - [Deployment](docs/deployment.md), [observability](docs/observability.md) and [troubleshooting](docs/troubleshooting.md)

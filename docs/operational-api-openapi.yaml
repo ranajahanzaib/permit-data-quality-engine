@@ -8,6 +8,31 @@ servers:
 security:
   - sessionCookie: []
 paths:
+  /v1/reports/snapshots:
+    get:
+      summary: List published report snapshots
+      responses:
+        "200": { description: Snapshot identifiers, periods and available formats }
+        "401": { description: Authentication required }
+        "503": { description: Report storage unavailable }
+  /v1/reports/snapshots/{snapshotID}/{report}/{format}:
+    get:
+      summary: Download an integrity-checked report artifact
+      parameters:
+        - { name: snapshotID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: report, in: path, required: true, schema: { type: string } }
+        - { name: format, in: path, required: true, schema: { type: string, enum: [html, pdf, csv, parquet] } }
+      responses:
+        "200":
+          description: Report file attachment
+          content:
+            text/html: { schema: { type: string, format: binary } }
+            application/pdf: { schema: { type: string, format: binary } }
+            text/csv: { schema: { type: string, format: binary } }
+            application/vnd.apache.parquet: { schema: { type: string, format: binary } }
+        "401": { description: Authentication required }
+        "404": { description: Unknown snapshot, report or format }
+        "503": { description: Artifact unavailable or integrity check failed }
   /healthz:
     get:
       security: []

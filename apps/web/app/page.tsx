@@ -1,5 +1,6 @@
 "use client";
 import dynamic from "next/dynamic";
+import ReportSnapshots from "./ReportSnapshots";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 
 type Source = {
@@ -2298,6 +2299,7 @@ function ReportsView() {
           </button>
         </div>
       </div>
+      <ReportSnapshots />
       {error ? (
         <div className="alert error">
           <span>!</span>

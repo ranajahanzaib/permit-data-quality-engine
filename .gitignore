@@ -90,3 +90,6 @@ data/published/
 PLAN.md
 
 reference-designs/
+
+/data/reports/*
+!/data/reports/.gitkeep

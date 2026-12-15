@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "Immutable analytical snapshots for PermitSignal"
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = ["duckdb", "polars", "psycopg[binary]"]
+dependencies = [
+    "duckdb",
+    "polars",
+    "psycopg[binary]",
+    "reportlab>=4,<5",
+]
 
 [project.urls]
 Homepage = "https://github.com/ranajahanzaib/permit-data-quality-engine"

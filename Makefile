@@ -1,4 +1,4 @@
-.PHONY: setup dev dev-web down migrate seed ingest worker analytics rescore storage test-confidence-sql test-dead-letters-sql test-storage-sql test build
+.PHONY: setup dev dev-web down migrate seed ingest worker analytics reports rescore storage test-confidence-sql test-dead-letters-sql test-storage-sql test build
 
 -include .env
 
@@ -73,6 +73,10 @@ worker:
 
 analytics:
 	cd services/analytics && DATABASE_URL='$(DATABASE_URL)' UV_CACHE_DIR=$(CURDIR)/.cache/uv uv run --locked permitsignal-analytics publish
+
+reports:
+	@test -n "$(REPORT_FROM)" && test -n "$(REPORT_TO)" || { echo "Set REPORT_FROM and REPORT_TO to UTC dates"; exit 2; }
+	cd services/analytics && DATABASE_URL='$(DATABASE_URL)' UV_CACHE_DIR=$(CURDIR)/.cache/uv uv run --locked permitsignal-analytics reports --from '$(REPORT_FROM)' --to '$(REPORT_TO)' $(if $(REPORT_SOURCE),--source '$(REPORT_SOURCE)',) --output '$(CURDIR)/data/reports'
 
 test:
 	cd services/ingestion && $(GO_ENV) go test ./...
