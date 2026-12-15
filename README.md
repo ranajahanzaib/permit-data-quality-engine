@@ -88,6 +88,14 @@ The backfill key is stable across retries; an omitted key is deterministically d
 - **Run Go, Python, Rust tests & Next.js build**: `make test`
 - **Build all services**: `make build`
 
+## Documentation
+
+- [Architecture](docs/architecture.md) and [connector development](docs/connector-development.md)
+- [Canonical schema](docs/canonical-schema.md) and [data lineage](docs/data-lineage.md)
+- [Analytical storage](docs/analytical-storage.md) and [benchmarks](docs/benchmarks.md)
+- [Deployment](docs/deployment.md), [observability](docs/observability.md) and [troubleshooting](docs/troubleshooting.md)
+- [Normalization](docs/normalization.md), [validation](docs/validation-rules.md) and [confidence methodology](docs/confidence-methodology.md)
+
 ## Source attribution and data use
 
 Source links and known terms are listed in [`configs/sources/registry.json`](configs/sources/registry.json) and [docs/data-sources.md](docs/data-sources.md). No municipal record extracts are included in this repository. Explicit ingestion stores original source pages locally; those pages may contain personal information. Review each publisher's terms and applicable privacy obligations before ingestion, retention, display, or redistribution.
