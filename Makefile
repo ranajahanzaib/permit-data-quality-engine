@@ -1,4 +1,4 @@
-.PHONY: setup dev dev-web down migrate seed ingest worker analytics reports rescore storage test-confidence-sql test-dead-letters-sql test-storage-sql test build
+.PHONY: setup dev dev-web down migrate seed ingest worker analytics analytics-api reports rescore storage test-confidence-sql test-dead-letters-sql test-storage-sql test build
 
 -include .env
 
@@ -51,6 +51,7 @@ migrate:
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0007_confidence_history.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0008_connector_dead_letters.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0009_pipeline_storage_lifecycle.sql
+	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0010_analytics_history.sql
 
 STORAGE_ACTION ?= report
 STORAGE_DAYS ?= 0
@@ -73,6 +74,9 @@ worker:
 
 analytics:
 	cd services/analytics && DATABASE_URL='$(DATABASE_URL)' UV_CACHE_DIR=$(CURDIR)/.cache/uv uv run --locked permitsignal-analytics publish
+
+analytics-api:
+	cd services/analytics && UV_CACHE_DIR=$(CURDIR)/.cache/uv uv run --locked python -m permitsignal_analytics.query_service
 
 reports:
 	@test -n "$(REPORT_FROM)" && test -n "$(REPORT_TO)" || { echo "Set REPORT_FROM and REPORT_TO to UTC dates"; exit 2; }

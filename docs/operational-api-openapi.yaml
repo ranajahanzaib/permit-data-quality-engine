@@ -8,6 +8,43 @@ servers:
 security:
   - sessionCookie: []
 paths:
+  /v1/analytics/snapshots:
+    get:
+      summary: List published analytical snapshots
+      responses:
+        "200": { description: Snapshot identifiers and available datasets }
+        "401": { description: Authentication required }
+        "503": { description: Analytical service unavailable }
+  /v1/analytics/query/{dataset}:
+    get:
+      summary: Query a published analytical dataset
+      parameters:
+        - name: dataset
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [canonical_permits, record_versions, quality_violations, source_health_history, field_completeness_history, schema_change_history, ingestion_performance_history, confidence_distributions, duplicate_analysis, source-summary]
+        - { name: snapshot, in: query, schema: { type: string }, description: Snapshot identifier, defaulting to the latest publication }
+        - { name: source, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
+      responses:
+        "200":
+          description: Snapshot identifier, dataset, items and next offset
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  snapshotId: { type: string }
+                  dataset: { type: string }
+                  items: { type: array, items: { type: object } }
+                  nextOffset: { type: [integer, "null"] }
+        "400": { description: Invalid parameters }
+        "401": { description: Authentication required }
+        "404": { description: Unknown dataset or snapshot }
+        "503": { description: Analytical service unavailable }
   /v1/reports/snapshots:
     get:
       summary: List published report snapshots
