@@ -46,6 +46,8 @@ services:
       PERMITSIGNAL_ANALYST_PASSWORD: ${PERMITSIGNAL_ANALYST_PASSWORD:-local-analyst-password-change-before-deployment}
       PERMITSIGNAL_COOKIE_SECURE: ${PERMITSIGNAL_COOKIE_SECURE:-false}
       PERMITSIGNAL_ALLOWED_ORIGINS: ${PERMITSIGNAL_ALLOWED_ORIGINS:-http://localhost:3017,http://127.0.0.1:3017}
+      PERMITSIGNAL_REPORTS_DIR: /reports
+    volumes: ["./data/reports:/reports:ro"]
     ports: ["127.0.0.1:18180:8080"]
     depends_on:
       postgres:

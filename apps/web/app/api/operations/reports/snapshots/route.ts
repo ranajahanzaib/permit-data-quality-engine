@@ -1,0 +1,15 @@
+import { NextResponse } from "next/server";
+import { forwardAuth } from "../../proxy";
+
+export const dynamic = "force-dynamic";
+export async function GET(request: Request) {
+  const base = process.env.API_URL || "http://127.0.0.1:18180";
+  try {
+    const response = await fetch(new URL("/v1/reports/snapshots", base), {
+      headers: forwardAuth(request), cache: "no-store", signal: AbortSignal.timeout(10000),
+    });
+    return NextResponse.json(await response.json(), { status: response.status, headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return NextResponse.json({ error: "Report snapshots unavailable" }, { status: 503 });
+  }
+}
