@@ -134,3 +134,11 @@ benchmark:
 	cargo run --release --locked --manifest-path engines/quality-engine/Cargo.toml -p quality-engine-server --example benchmark
 	$(MAKE) test-engine-build
 	cd services/analytics && UV_CACHE_DIR=$(CURDIR)/.cache/uv uv run --locked python ../../tests/performance/benchmark.py
+
+.PHONY: monitoring
+monitoring:
+	OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 QUALITY_OTLP_ENDPOINT=http://otel-collector:4317 docker compose --profile monitoring up -d --build postgres object-store quality-engine api analytics-query worker alerts web otel-collector jaeger prometheus grafana
+
+.PHONY: test-observability
+test-observability: test-engine-build
+	cd services/analytics && UV_CACHE_DIR=$(CURDIR)/.cache/uv uv run --locked python ../../tests/observability/trace_smoke.py

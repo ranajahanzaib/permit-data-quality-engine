@@ -31,6 +31,9 @@ jobs:
       - name: Test ingestion service
         working-directory: services/ingestion
         run: go test ./...
+      - name: Test shared telemetry
+        working-directory: packages/telemetry-go
+        run: go test ./...
       - name: Test incident policies and delivery
         working-directory: services/ingestion
         env:

@@ -187,7 +187,7 @@ func (e *ProviderError) Unwrap() error { return e.Cause }
 func New(source Source) (Connector, error) {
 	guard := guardFor(source)
 	// Include rate-limit waits between attempts in the overall request budget.
-	client := &http.Client{Transport: &resilientTransport{base: http.DefaultTransport, guard: guard}, Timeout: 15*time.Second + requestAttempts*guard.interval, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("provider redirect rejected") }}
+	client := &http.Client{Transport: &resilientTransport{base: http.DefaultTransport, guard: guard, source: source.ID}, Timeout: 15*time.Second + requestAttempts*guard.interval, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("provider redirect rejected") }}
 	switch source.Provider {
 	case "Socrata":
 		return &socrata{source: source, client: client}, nil

@@ -1,5 +1,6 @@
 FROM golang:latest AS build
 WORKDIR /src/services/api
+COPY packages/telemetry-go /src/packages/telemetry-go
 COPY services/api/go.mod services/api/go.sum ./
 RUN go mod download
 COPY services/api ./

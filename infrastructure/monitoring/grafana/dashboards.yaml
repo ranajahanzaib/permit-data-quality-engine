@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: PermitSignal
+    type: file
+    folder: PermitSignal
+    options:
+      path: /var/lib/grafana/dashboards

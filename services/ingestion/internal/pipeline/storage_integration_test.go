@@ -66,7 +66,7 @@ func TestStorageLifecycleIntegration(t *testing.T) {
 	  VALUES($1,$2,$3,'digest',2,1,now()-interval '31 days')`, run, source, key); err != nil {
 		t.Fatal(err)
 	}
-	_, err = measureStage(ctx, pool, run, "fetch", 1, func() (int, stageCounts, error) { return 2, stageCounts{records: 2}, nil })
+	_, err = measureStage(ctx, pool, run, "fetch", 1, func(ctx context.Context) (int, stageCounts, error) { return 2, stageCounts{records: 2}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

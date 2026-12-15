@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	telemetry "github.com/ranajahanzaib/permit-data-quality-engine/packages/telemetry-go"
 	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/connectors"
 	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/registry"
 )
@@ -23,12 +24,13 @@ const (
 )
 
 type JobOptions struct {
-	MaxPages    int    `json:"maxPages"`
-	PageSize    int    `json:"pageSize"`
-	Mode        string `json:"mode,omitempty"`
-	StartCursor string `json:"startCursor,omitempty"`
-	BackfillKey string `json:"backfillKey,omitempty"`
-	ReplayRunID string `json:"replayRunId,omitempty"`
+	MaxPages     int               `json:"maxPages"`
+	PageSize     int               `json:"pageSize"`
+	Mode         string            `json:"mode,omitempty"`
+	StartCursor  string            `json:"startCursor,omitempty"`
+	BackfillKey  string            `json:"backfillKey,omitempty"`
+	ReplayRunID  string            `json:"replayRunId,omitempty"`
+	TraceContext map[string]string `json:"traceContext,omitempty"`
 }
 
 type Job struct {
@@ -51,6 +53,9 @@ func RunWorker(ctx context.Context, cfg Config, sources registry.Registry, worke
 	if err = pool.Ping(ctx); err != nil {
 		return err
 	}
+	metricsCtx, stopMetrics := context.WithCancel(ctx)
+	defer stopMetrics()
+	go observeWorker(metricsCtx, pool)
 	for {
 		job, found, err := claimJob(ctx, pool, workerID)
 		if err != nil {
@@ -90,7 +95,76 @@ func RunWorker(ctx context.Context, cfg Config, sources registry.Registry, worke
 	}
 }
 
-func executeJob(parent context.Context, pool *pgxpool.Pool, workerID string, job Job, source registry.Entry, cfg Config) error {
+func observeWorker(ctx context.Context, pool *pgxpool.Pool) {
+	refresh := func() {
+		queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		counts := map[string]float64{"queued": 0, "running": 0, "failed": 0, "succeeded": 0, "cancelled": 0}
+		rows, err := pool.Query(queryCtx, "SELECT state,count(*) FROM ingestion_jobs GROUP BY state")
+		if err != nil {
+			return
+		}
+		for rows.Next() {
+			var state string
+			var count float64
+			if err = rows.Scan(&state, &count); err != nil {
+				rows.Close()
+				return
+			}
+			counts[state] = count
+		}
+		rows.Close()
+		if rows.Err() != nil {
+			return
+		}
+		for state, count := range counts {
+			telemetry.Queue(state, count)
+		}
+		runs, err := pool.Query(queryCtx, `SELECT source_id,state,count(*)::double precision,
+		  coalesce(sum(records_processed),0)::double precision,
+		  coalesce(sum(records_quarantined),0)::double precision FROM ingestion_runs GROUP BY source_id,state`)
+		if err != nil {
+			return
+		}
+		var totals []telemetry.RunTotals
+		for runs.Next() {
+			var item telemetry.RunTotals
+			if err = runs.Scan(&item.Source, &item.State, &item.Runs, &item.Records, &item.Quarantined); err != nil {
+				runs.Close()
+				return
+			}
+			totals = append(totals, item)
+		}
+		runs.Close()
+		if runs.Err() == nil {
+			telemetry.StoredRuns(totals)
+		}
+		var bytes float64
+		if err = pool.QueryRow(queryCtx, "SELECT coalesce(sum(byte_length),0)::double precision FROM raw_artifacts WHERE deleted_at IS NULL").Scan(&bytes); err == nil {
+			telemetry.Storage(bytes)
+		}
+		if err = pool.QueryRow(queryCtx, "SELECT pg_database_size(current_database())::double precision").Scan(&bytes); err == nil {
+			telemetry.DatabaseStorage(bytes)
+		}
+	}
+	refresh()
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			refresh()
+		}
+	}
+}
+
+func executeJob(parent context.Context, pool *pgxpool.Pool, workerID string, job Job, source registry.Entry, cfg Config) (err error) {
+	parent = telemetry.JobContext(parent, job.Options.TraceContext)
+	parent, span := telemetry.Start(parent, "worker.job")
+	telemetry.Source(span, source.ID)
+	defer func() { telemetry.End(span, err) }()
 	jobCtx, cancelJob := context.WithCancel(parent)
 	heartbeatCtx, stopHeartbeat := context.WithCancel(parent)
 	heartbeatDone := make(chan struct{})
