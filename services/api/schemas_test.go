@@ -24,6 +24,13 @@ func TestParseSnapshotFieldsByProvider(t *testing.T) {
 	}
 }
 
+func TestParseCKANFieldMetadata(t *testing.T) {
+	fields := parseSnapshotFields("CKAN", []byte(`{"fields":[{"name":"_id","type":"int"}]}`))
+	if len(fields) != 1 || fields[0].Name != "_id" || fields[0].Type != "int" {
+		t.Fatalf("unexpected fields: %+v", fields)
+	}
+}
+
 func TestParseMapBoundsValidatesOrderAndCoordinateRanges(t *testing.T) {
 	bounds, err := parseMapBounds("-123,37,-121,39")
 	if err != nil || bounds == nil || bounds.West != -123 || bounds.North != 39 {

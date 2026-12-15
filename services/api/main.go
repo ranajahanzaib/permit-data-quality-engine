@@ -230,6 +230,9 @@ func main() {
 	mux.HandleFunc("POST /v1/jobs/{jobID}/cancel", s.cancelJob)
 	mux.HandleFunc("POST /v1/jobs/{jobID}/retry", s.retryJob)
 	mux.HandleFunc("GET /v1/incidents", s.incidents)
+	mux.HandleFunc("GET /v1/incidents/{incidentID}/timeline", s.incidentTimeline)
+	mux.HandleFunc("GET /v1/alert-policies", s.alertPolicies)
+	mux.HandleFunc("PUT /v1/alert-policies/{kind}", s.updateAlertPolicy)
 	mux.HandleFunc("PATCH /v1/incidents/{incidentID}", s.updateIncident)
 	address := bind
 	if strings.HasPrefix(bind, "0.0.0.0:") {
@@ -767,6 +770,10 @@ func (s *server) updateIncident(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `SELECT set_config('permitsignal.actor',$1,true)`, principalFromRequest(r).Username); err != nil {
+		writeError(w, 503, "incident update unavailable")
+		return
+	}
 	var before incident
 	err = tx.QueryRow(ctx, `SELECT i.id,i.source_id,s.municipality,i.kind,i.severity,i.status,i.fingerprint,i.title,i.details,i.opened_at,i.updated_at,i.assigned_to,i.resolved_at FROM incidents i LEFT JOIN sources s ON s.id=i.source_id WHERE i.id=$1 FOR UPDATE OF i`, id).Scan(&before.ID, &before.SourceID, &before.Municipality, &before.Kind, &before.Severity, &before.Status, &before.Fingerprint, &before.Title, &before.Details, &before.OpenedAt, &before.UpdatedAt, &before.AssignedTo, &before.ResolvedAt)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -89,7 +89,7 @@ def _schema_fields(provider: str, raw: dict | None) -> dict | None:
         for column in raw["columns"]:
             if isinstance(column, dict) and column.get("fieldName"):
                 fields[column["fieldName"]] = (column.get("dataTypeName"), None)
-    elif provider == "ArcGIS REST" and isinstance(raw.get("fields"), list):
+    elif provider in ("ArcGIS REST", "CKAN") and isinstance(raw.get("fields"), list):
         for column in raw["fields"]:
             if isinstance(column, dict) and column.get("name"):
                 fields[column["name"]] = (column.get("type"), column.get("nullable"))

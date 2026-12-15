@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -586,7 +587,10 @@ func (c *ckan) Discover(ctx context.Context) (Schema, []byte, error) {
 			return schema, raw, nil
 		}
 		csvSchema, csvErr := c.loadCSV(ctx, csvURL)
-		return csvSchema, raw, csvErr
+		if csvErr != nil {
+			return Schema{}, nil, csvErr
+		}
+		return ckanSchemaMetadata(csvSchema, raw)
 	}
 	if c.resourceID == "" {
 		return fallback()
@@ -643,7 +647,18 @@ func (c *ckan) Discover(ctx context.Context) (Schema, []byte, error) {
 	schema.IdentityField = "_id"
 	schema.Capabilities = append(schema.Capabilities, "DataStore pagination")
 	_ = sampleStatus
-	return schema, raw, nil
+	return ckanSchemaMetadata(schema, raw)
+}
+
+// Include the discovered fields in the fingerprint so DataStore and CSV schema changes are retained.
+func ckanSchemaMetadata(schema Schema, raw []byte) (Schema, []byte, error) {
+	fields := append([]Field(nil), schema.Fields...)
+	sort.Slice(fields, func(i, j int) bool { return fields[i].Name < fields[j].Name })
+	metadata, err := json.Marshal(struct {
+		Package json.RawMessage `json:"package"`
+		Fields  []Field         `json:"fields"`
+	}{json.RawMessage(raw), fields})
+	return schema, metadata, err
 }
 func (c *ckan) FetchPage(ctx context.Context, cursor string, limit int) (Page, error) {
 	if c.csv != nil {

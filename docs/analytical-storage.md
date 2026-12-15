@@ -24,7 +24,7 @@ Each publication uses a UTC timestamp and random suffix. The publisher atomicall
 | `confidence_distributions` | Daily observations grouped by methodology and score band |
 | `duplicate_analysis` | Daily pair counts and average scores by source pair, status and algorithm |
 
-Historical datasets other than canonical permits are partitioned by observation month. The history migration establishes a current baseline for existing records and captures subsequent changes. Earlier record versions and field completeness observations cannot be reconstructed. Completeness counts cover the source's current canonical records when a run finishes. Schema field detail is available for Socrata, ArcGIS REST and CARTO metadata when supplied; other metadata transitions retain fingerprints and report unavailable field detail.
+Historical datasets other than canonical permits are partitioned by observation month. The history migration establishes a current baseline for existing records and captures subsequent changes. Earlier record versions and field completeness observations cannot be reconstructed. Completeness counts cover the source's current canonical records when a run finishes. Schema field detail is available for Socrata, ArcGIS REST, CARTO and newly discovered CKAN metadata when supplied. Older CKAN snapshots may lack field detail.
 
 ## Query
 

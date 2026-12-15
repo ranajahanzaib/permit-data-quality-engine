@@ -8,6 +8,51 @@ servers:
 security:
   - sessionCookie: []
 paths:
+  /v1/alert-policies:
+    get:
+      summary: List incident alert policies
+      responses:
+        "200": { description: Alert policies }
+        "401": { description: Authentication required }
+        "503": { description: Policy storage unavailable }
+  /v1/alert-policies/{kind}:
+    put:
+      summary: Update an alert policy
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [source_unavailable, stale_source, breaking_schema, volume_change, completeness_degradation, confidence_degradation, worker_failure] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled, threshold, cooldownSeconds, channels]
+              properties:
+                enabled: { type: boolean }
+                threshold: { type: number, exclusiveMinimum: 0 }
+                cooldownSeconds: { type: integer, minimum: 60, maximum: 2592000 }
+                channels:
+                  type: array
+                  maxItems: 20
+                  uniqueItems: true
+                  items: { type: string, pattern: '^(webhook|email):[A-Za-z0-9_-]{1,64}$' }
+      responses:
+        "200": { description: Updated policy }
+        "400": { description: Invalid policy }
+        "403": { description: Administrator access required }
+        "503": { description: Policy storage unavailable }
+  /v1/incidents/{incidentID}/timeline:
+    get:
+      summary: Read incident lifecycle and notification events
+      parameters:
+        - { name: incidentID, in: path, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+        - { name: before, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200": { description: Events and nextBefore cursor }
+        "400": { description: Invalid cursor or limit }
+        "404": { description: Incident not found }
+        "503": { description: Timeline unavailable }
   /v1/analytics/snapshots:
     get:
       summary: List published analytical snapshots
