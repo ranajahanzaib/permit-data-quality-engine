@@ -29,7 +29,7 @@ type discovery struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ingestion discover|ingest|worker|seed [source-id|all]")
+		fmt.Fprintln(os.Stderr, "usage: ingestion discover|ingest|worker|seed|rescore [options] [source-id|all]")
 		os.Exit(2)
 	}
 	command := os.Args[1]
@@ -41,6 +41,8 @@ func main() {
 	startCursor := fs.String("start-cursor", "", "provider cursor for a cursor-based backfill")
 	backfillKey := fs.String("backfill-key", "", "stable key used to resume a backfill stream")
 	workerID := fs.String("worker-id", "", "stable identifier for this worker process")
+	profilePath := fs.String("profile", "", "confidence profile JSON file for a new rescore job")
+	rescoreJobID := fs.String("job-id", "", "resume an existing confidence rescore job")
 	_ = fs.Parse(os.Args[2:])
 	path := *registryPath
 	var err error
@@ -53,6 +55,35 @@ func main() {
 	r, err := registry.Load(path)
 	if err != nil {
 		fatal(err)
+	}
+	if command == "rescore" {
+		var profile pipeline.ConfidenceProfile
+		if *rescoreJobID == "" {
+			if *profilePath == "" || len(fs.Args()) != 1 {
+				fatal(fmt.Errorf("rescore requires --profile FILE SOURCE_ID or --job-id UUID"))
+			}
+			profile, err = pipeline.ReadConfidenceProfile(*profilePath)
+			if err != nil {
+				fatal(err)
+			}
+		} else if *profilePath != "" || len(fs.Args()) != 0 {
+			fatal(fmt.Errorf("resuming a rescore job accepts only --job-id"))
+		}
+		sourceID := ""
+		if len(fs.Args()) == 1 {
+			sourceID = fs.Args()[0]
+			if _, ok := r.Find(sourceID); !ok {
+				fatal(fmt.Errorf("unknown source id: %s", sourceID))
+			}
+		}
+		id, runErr := pipeline.Rescore(context.Background(), os.Getenv("DATABASE_URL"), os.Getenv("QUALITY_ENGINE_URL"), sourceID, *rescoreJobID, profile)
+		if id != "" {
+			fmt.Fprintf(os.Stdout, "rescore job: %s\n", id)
+		}
+		if runErr != nil {
+			fatal(runErr)
+		}
+		return
 	}
 	if command == "seed" {
 		databaseURL := os.Getenv("DATABASE_URL")
