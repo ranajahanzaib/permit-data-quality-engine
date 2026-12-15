@@ -1,5 +1,6 @@
 FROM golang:latest AS build
 WORKDIR /src/services/ingestion
+COPY packages/telemetry-go /src/packages/telemetry-go
 COPY services/ingestion/go.mod services/ingestion/go.sum ./
 RUN go mod download
 COPY services/ingestion ./

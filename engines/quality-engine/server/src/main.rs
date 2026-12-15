@@ -1,3 +1,5 @@
+mod telemetry;
+
 use axum::{
     Json, Router,
     extract::DefaultBodyLimit,
@@ -19,16 +21,38 @@ use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let telemetry = telemetry::init()?;
     let bind = env::var("QUALITY_ENGINE_BIND").unwrap_or_else(|_| "127.0.0.1:8082".into());
     let listener = TcpListener::bind(&bind).await?;
     println!("quality-engine listening on {bind}");
-    axum::serve(listener, app()).await?;
+    axum::serve(listener, app())
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    if let Some(provider) = telemetry {
+        let _ = provider.shutdown();
+    }
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("install termination handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = terminate.recv() => {},
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn app() -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/metrics", get(telemetry::metrics))
         .route("/v1/process", post(process))
         .route("/v1/score", post(score))
         .route("/v1/profiles/validate", post(validate_profile))
@@ -36,6 +60,7 @@ fn app() -> Router {
         .route("/v1/schema/diff", post(schema_diff))
         .route("/v1/duplicates/compare", post(compare_duplicates))
         .layer(DefaultBodyLimit::max(2_000_000))
+        .layer(axum::middleware::from_fn(telemetry::middleware))
 }
 
 #[derive(Deserialize)]
@@ -93,17 +118,20 @@ async fn process(
         raw_record: input.raw_record,
         mapping,
     };
-    let record = permit_normalization::normalize(request)
+    let record = tracing::info_span!("permit.normalize")
+        .in_scope(|| permit_normalization::normalize(request))
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
     let policy = input.validation_policy.unwrap_or_else(|| ValidationPolicy {
         version: input.ruleset_version.unwrap_or_else(default_rules_version),
         overrides: vec![],
     });
-    let violations = permit_validation::validate_with_policy(&record, &policy);
+    let violations = tracing::info_span!("permit.validate")
+        .in_scope(|| permit_validation::validate_with_policy(&record, &policy));
     let profile = input
         .confidence_profile
         .unwrap_or_else(default_confidence_profile);
-    let confidence = permit_confidence::score_with_profile(&record, &violations, &profile)
+    let confidence = tracing::info_span!("permit.score")
+        .in_scope(|| permit_confidence::score_with_profile(&record, &violations, &profile))
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
     Ok(Json(ProcessResponse {
         record,
@@ -237,6 +265,32 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn metrics_use_route_templates() {
+        let _ = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/mappings/private-id")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        assert!(body.contains("/v1/mappings/{source_id}"));
+        assert!(!body.contains("private-id"));
     }
 
     #[tokio::test]

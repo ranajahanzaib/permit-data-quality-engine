@@ -17,6 +17,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from .datasets import CANONICAL_SCHEMA, DATASETS
+from .telemetry import publication
 
 QUERY = """
 SELECT source_id, source_record_id, municipality_id, permit_number,
@@ -161,6 +162,7 @@ def _write_dataset(connection, root: Path, name: str, spec: dict) -> int:
     return total
 
 
+@publication
 def publish(dsn: str, root: Path) -> Path:
     """Publish all datasets from one repeatable-read transaction with an atomic rename."""
     root.mkdir(parents=True, exist_ok=True)

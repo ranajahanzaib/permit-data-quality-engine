@@ -13,15 +13,18 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	telemetry "github.com/ranajahanzaib/permit-data-quality-engine/packages/telemetry-go"
 )
 
 type server struct {
@@ -169,7 +172,22 @@ type scheduleRequest struct {
 
 var requestCount atomic.Uint64
 
+func init() {
+	telemetry.RegisterCounter("permitsignal_api_requests_total", "Total HTTP requests handled by this process.", func() float64 {
+		return float64(requestCount.Load())
+	})
+}
+
 func main() {
+	shutdown, err := telemetry.Init(context.Background(), "permitsignal-api")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdown(ctx)
+	}()
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		log.Fatal("DATABASE_URL is required")
@@ -239,7 +257,16 @@ func main() {
 		address = "127.0.0.1:" + strings.TrimPrefix(bind, "0.0.0.0:")
 	}
 	log.Printf("PermitSignal API listening on %s", address)
-	if err = http.ListenAndServe(bind, s.authMiddleware(countRequests(secureHeaders(mux)))); err != nil {
+	server := &http.Server{Addr: bind, Handler: telemetry.Handler(s.authMiddleware(countRequests(secureHeaders(mux))), mux), ReadHeaderTimeout: 5 * time.Second}
+	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-stopCtx.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	}()
+	if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 }
@@ -318,7 +345,7 @@ func (s *server) enqueueSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "could not enqueue synchronization")
 		return
 	}
-	options, _ := json.Marshal(request)
+	options := telemetry.JobOptions(ctx, request)
 	actor := principalFromRequest(r).Username
 	err = tx.QueryRow(ctx, `INSERT INTO ingestion_jobs(source_id,state,requested_by,options) VALUES($1,'queued',$2,$3) RETURNING id,source_id,state,attempts,requested_at,started_at,finished_at,lease_until,cancel_requested_at,options,error_class,error_message`, sourceID, actor, options).Scan(&existing.ID, &existing.SourceID, &existing.State, &existing.Attempts, &existing.RequestedAt, &existing.StartedAt, &existing.FinishedAt, &existing.LeaseUntil, &existing.CancelRequestedAt, &existing.Options, &existing.ErrorClass, &existing.ErrorMessage)
 	if err != nil {
@@ -405,7 +432,7 @@ func (s *server) enqueueReplay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := principalFromRequest(r).Username
-	options, _ := json.Marshal(map[string]any{"maxPages": request.MaxPages, "pageSize": 100, "mode": "raw_replay", "replayRunId": runID})
+	options := telemetry.JobOptions(ctx, map[string]any{"maxPages": request.MaxPages, "pageSize": 100, "mode": "raw_replay", "replayRunId": runID})
 	var job jobSummary
 	err = tx.QueryRow(ctx, `INSERT INTO ingestion_jobs(source_id,state,requested_by,options) VALUES($1,'queued',$2,$3) RETURNING id,source_id,state,attempts,requested_at,started_at,finished_at,lease_until,cancel_requested_at,options,error_class,error_message`, sourceID, actor, options).Scan(&job.ID, &job.SourceID, &job.State, &job.Attempts, &job.RequestedAt, &job.StartedAt, &job.FinishedAt, &job.LeaseUntil, &job.CancelRequestedAt, &job.Options, &job.ErrorClass, &job.ErrorMessage)
 	if err != nil {
@@ -887,9 +914,8 @@ func countRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requestCount.Add(1); next.ServeHTTP(w, r) })
 }
 
-func metrics(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	fmt.Fprintf(w, "# HELP permitsignal_api_requests_total Total HTTP requests handled by this process.\n# TYPE permitsignal_api_requests_total counter\npermitsignal_api_requests_total %d\n", requestCount.Load())
+func metrics(w http.ResponseWriter, r *http.Request) {
+	telemetry.MetricsHandler().ServeHTTP(w, r)
 }
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {

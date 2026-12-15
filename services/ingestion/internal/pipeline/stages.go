@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	telemetry "github.com/ranajahanzaib/permit-data-quality-engine/packages/telemetry-go"
 )
 
 type stageCounts struct {
@@ -14,7 +15,9 @@ type stageCounts struct {
 }
 
 // Each invocation is recorded independently so a stalled stage remains visible.
-func measureStage[T any](ctx context.Context, pool *pgxpool.Pool, runID, name string, sequence int, work func() (T, stageCounts, error)) (value T, err error) {
+func measureStage[T any](ctx context.Context, pool *pgxpool.Pool, runID, name string, sequence int, work func(context.Context) (T, stageCounts, error)) (value T, err error) {
+	ctx, span := telemetry.Start(ctx, "pipeline."+name)
+	defer func() { telemetry.End(span, err) }()
 	var id int64
 	err = pool.QueryRow(ctx, `INSERT INTO pipeline_stages(run_id,stage,sequence,status)
 	  VALUES($1,$2,$3,'running') RETURNING id`, runID, name, sequence).Scan(&id)
@@ -23,7 +26,7 @@ func measureStage[T any](ctx context.Context, pool *pgxpool.Pool, runID, name st
 	}
 	started := time.Now()
 	var counts stageCounts
-	value, counts, err = work()
+	value, counts, err = work(ctx)
 	elapsed := time.Since(started)
 	status := "succeeded"
 	if err != nil {
@@ -32,6 +35,7 @@ func measureStage[T any](ctx context.Context, pool *pgxpool.Pool, runID, name st
 			status = "cancelled"
 		}
 	}
+	telemetry.Stage(name, status, elapsed)
 	var throughput any
 	if elapsed > 0 {
 		throughput = float64(counts.records) / elapsed.Seconds()

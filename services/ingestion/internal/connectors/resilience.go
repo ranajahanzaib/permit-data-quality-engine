@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	telemetry "github.com/ranajahanzaib/permit-data-quality-engine/packages/telemetry-go"
 )
 
 const (
@@ -114,8 +116,9 @@ func (g *sourceGuard) pace(ctx context.Context) error {
 }
 
 type resilientTransport struct {
-	base  http.RoundTripper
-	guard *sourceGuard
+	base   http.RoundTripper
+	guard  *sourceGuard
+	source string
 }
 
 func retryDelay(attempt int, header string) time.Duration {
@@ -144,6 +147,14 @@ func (t *resilientTransport) RoundTrip(req *http.Request) (*http.Response, error
 			return nil, err
 		}
 		resp, requestErr := t.base.RoundTrip(req.Clone(req.Context()))
+		if req.Context().Err() == nil {
+			if requestErr != nil {
+				telemetry.UpstreamError(t.source, "network")
+			}
+			if resp != nil && resp.StatusCode >= 400 {
+				telemetry.UpstreamError(t.source, strconv.Itoa(resp.StatusCode/100)+"xx")
+			}
+		}
 		if req.Context().Err() != nil {
 			if resp != nil {
 				resp.Body.Close()

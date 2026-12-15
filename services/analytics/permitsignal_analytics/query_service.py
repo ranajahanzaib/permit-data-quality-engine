@@ -5,6 +5,7 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import date, datetime
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +13,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import duckdb
+from opentelemetry import trace
+from opentelemetry.propagate import extract
+from opentelemetry.trace import SpanKind
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from .telemetry import http_duration, initialize, tracer
 
 from .datasets import DATASETS
 from .publisher import SCHEMA_VERSION
@@ -61,6 +67,7 @@ def snapshots(root: Path) -> list[dict]:
     return sorted(result, key=lambda item: (item["createdAt"], item["snapshotId"]), reverse=True)
 
 
+@tracer.start_as_current_span("analytics.query")
 def query(root: Path, dataset: str, snapshot_id: str | None, source: str | None, limit: int, offset: int) -> dict:
     if dataset not in DATASETS and dataset != "source-summary":
         raise ValueError("unknown dataset")
@@ -120,6 +127,29 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "PermitSignalAnalytics/1"
 
     def do_GET(self):
+        route = urlsplit(self.path).path
+        if route == "/metrics":
+            body = generate_latest()
+            self.send_response(200)
+            self.send_header("Content-Type", CONTENT_TYPE_LATEST)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        route = ("/v1/analytics/query/{dataset}" if route.startswith("/v1/analytics/query/")
+                 else route if route in ("/healthz", "/v1/analytics/snapshots") else "unmatched")
+        parent = extract({key.lower(): value for key, value in self.headers.items()})
+        start = time.perf_counter()
+        self.response_status = 500
+        try:
+            with tracer.start_as_current_span("GET " + route, context=parent, kind=SpanKind.SERVER) as span:
+                span.set_attribute("http.route", route)
+                self.handle_get()
+                span.set_attribute("http.response.status_code", self.response_status)
+        finally:
+            http_duration.labels(route, str(self.response_status)).observe(time.perf_counter() - start)
+
+    def handle_get(self):
         parsed = urlsplit(self.path)
         if not SLOTS.acquire(blocking=False):
             self.send_json(503, {"error": "query capacity reached"})
@@ -150,6 +180,7 @@ class Handler(BaseHTTPRequestHandler):
             SLOTS.release()
 
     def send_json(self, status, data):
+        self.response_status = status
         body = json.dumps(data, allow_nan=False, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -164,6 +195,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    initialize()
     host, port = os.getenv("ANALYTICS_BIND", "127.0.0.1:18183").rsplit(":", 1)
     server = ThreadingHTTPServer((host, int(port)), Handler)
     server.snapshot_root = Path(os.getenv("ANALYTICS_SNAPSHOT_DIR", "../../data/published")).resolve()

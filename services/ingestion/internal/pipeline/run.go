@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	telemetry "github.com/ranajahanzaib/permit-data-quality-engine/packages/telemetry-go"
 	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/connectors"
 	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/registry"
 )
@@ -81,6 +82,16 @@ func SeedSources(ctx context.Context, databaseURL string, sources []registry.Ent
 }
 
 func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunResult, err error) {
+	ctx, span := telemetry.Start(ctx, "ingestion.run")
+	telemetry.Source(span, source.ID)
+	defer func() {
+		outcome := result.State
+		if err != nil || outcome == "" {
+			outcome = "failed"
+		}
+		telemetry.RunResult(source.ID, outcome, result.Processed, result.Quarantined)
+		telemetry.End(span, err)
+	}()
 	if cfg.MaxPages < 1 || cfg.MaxPages > 10000 {
 		return result, fmt.Errorf("max pages must be between 1 and 10000")
 	}
@@ -135,7 +146,7 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 	if cfg.JobID > 0 {
 		jobID = cfg.JobID
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO ingestion_runs(id,source_id,job_id,mode,state) VALUES($1,$2,$3,$4,'running')`, runID, source.ID, jobID, syncMode); err != nil {
+	if _, err = pool.Exec(ctx, `INSERT INTO ingestion_runs(id,source_id,job_id,mode,state,trace_id) VALUES($1,$2,$3,$4,'running',nullif($5,''))`, runID, source.ID, jobID, syncMode, telemetry.TraceID(ctx)); err != nil {
 		return result, err
 	}
 	defer func() {
@@ -162,7 +173,7 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 		schema   connectors.Schema
 		metadata []byte
 	}
-	discovered, err := measureStage(ctx, pool, runID.String(), "discover", 0, func() (discoveryResult, stageCounts, error) {
+	discovered, err := measureStage(ctx, pool, runID.String(), "discover", 0, func(ctx context.Context) (discoveryResult, stageCounts, error) {
 		schema, metadata, e := c.Discover(ctx)
 		return discoveryResult{schema, metadata}, stageCounts{}, e
 	})
@@ -192,7 +203,7 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 	}
 	quality := &http.Client{Timeout: 30 * time.Second}
 	for pageNo := 1; pageNo <= cfg.MaxPages; pageNo++ {
-		page, e := measureStage(ctx, pool, runID.String(), "fetch", pageNo, func() (connectors.Page, stageCounts, error) {
+		page, e := measureStage(ctx, pool, runID.String(), "fetch", pageNo, func(ctx context.Context) (connectors.Page, stageCounts, error) {
 			page, e := c.FetchPage(ctx, cursor, cfg.PageSize)
 			return page, stageCounts{records: len(page.Records)}, e
 		})
@@ -215,7 +226,7 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 		key := fmt.Sprintf("%s/%s/page-%06d.%s", source.ID, runID.String(), pageNo, extension)
 		digest := sha256.Sum256(page.Raw)
 		checksum := hex.EncodeToString(digest[:])
-		_, e = measureStage(ctx, pool, runID.String(), "upload", pageNo, func() (struct{}, stageCounts, error) {
+		_, e = measureStage(ctx, pool, runID.String(), "upload", pageNo, func(ctx context.Context) (struct{}, stageCounts, error) {
 			_, uploadErr := s3.PutObject(ctx, cfg.S3Bucket, key, bytes.NewReader(page.Raw), int64(len(page.Raw)), minio.PutObjectOptions{ContentType: mediaType, UserMetadata: map[string]string{"sha256": checksum, "source-id": source.ID}})
 			return struct{}{}, stageCounts{records: len(page.Records)}, uploadErr
 		})
@@ -224,7 +235,7 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 			return result, err
 		}
 		pageProcessed, pageQuarantined := 0, 0
-		_, e = measureStage(ctx, pool, runID.String(), "process_commit", pageNo, func() (struct{}, stageCounts, error) {
+		_, e = measureStage(ctx, pool, runID.String(), "process_commit", pageNo, func(ctx context.Context) (struct{}, stageCounts, error) {
 			tx, e := pool.Begin(ctx)
 			if e != nil {
 				return struct{}{}, stageCounts{records: len(page.Records)}, e

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	telemetry "github.com/ranajahanzaib/permit-data-quality-engine/packages/telemetry-go"
 	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/connectors"
 	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/registry"
 )
@@ -25,6 +26,16 @@ import (
 // ReplayRaw reruns the current quality contract against the immutable pages of
 // a previous run. It creates a linked run and never reads or changes cursors.
 func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalRunID string, maxPages int) (result RunResult, err error) {
+	ctx, span := telemetry.Start(ctx, "ingestion.replay")
+	telemetry.Source(span, source.ID)
+	defer func() {
+		outcome := result.State
+		if err != nil || outcome == "" {
+			outcome = "failed"
+		}
+		telemetry.RunResult(source.ID, outcome, result.Processed, result.Quarantined)
+		telemetry.End(span, err)
+	}()
 	if maxPages < 1 || maxPages > 10000 {
 		return result, fmt.Errorf("max replay pages must be between 1 and 10000")
 	}
@@ -98,7 +109,7 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 	if cfg.JobID > 0 {
 		jobID = cfg.JobID
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO ingestion_runs(id,source_id,job_id,mode,state,metadata_sha256,replay_of_run_id) VALUES($1,$2,$3,'raw_replay','running',$4,$5)`, runID, source.ID, jobID, metadataHash, originalID); err != nil {
+	if _, err = pool.Exec(ctx, `INSERT INTO ingestion_runs(id,source_id,job_id,mode,state,metadata_sha256,replay_of_run_id,trace_id) VALUES($1,$2,$3,'raw_replay','running',$4,$5,nullif($6,''))`, runID, source.ID, jobID, metadataHash, originalID, telemetry.TraceID(ctx)); err != nil {
 		return result, err
 	}
 	defer func() {
@@ -155,7 +166,7 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 		if a.identity != nil && *a.identity != "" {
 			pageIdentity = *a.identity
 		}
-		records, readStageErr := measureStage(ctx, pool, runID.String(), "replay_read", a.page, func() ([]connectors.Record, stageCounts, error) {
+		records, readStageErr := measureStage(ctx, pool, runID.String(), "replay_read", a.page, func(ctx context.Context) ([]connectors.Record, stageCounts, error) {
 			if a.deleted {
 				return nil, stageCounts{}, fmt.Errorf("raw artifact page %d has been removed by retention", a.page)
 			}
@@ -197,7 +208,7 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 			return result, readStageErr
 		}
 		pageProcessed, pageQuarantined := 0, 0
-		_, stageErr := measureStage(ctx, pool, runID.String(), "replay_process", a.page, func() (struct{}, stageCounts, error) {
+		_, stageErr := measureStage(ctx, pool, runID.String(), "replay_process", a.page, func(ctx context.Context) (struct{}, stageCounts, error) {
 			tx, beginErr := pool.Begin(ctx)
 			if beginErr != nil {
 				return struct{}{}, stageCounts{records: len(records)}, beginErr

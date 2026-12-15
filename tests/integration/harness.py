@@ -137,7 +137,10 @@ class Fixture:
             subprocess.run(["go", "build", "-o", str(self.tmp / "ingestion"), "./cmd/ingestion"],
                            cwd=INGESTION, env=self.env, check=True)
             self.stack.callback(self.clean_bucket)
-            process = subprocess.Popen([str(ENGINE)], env=self.env, stdout=subprocess.DEVNULL)
+            quality_env = {**self.env}
+            if endpoint := os.environ.get("TEST_QUALITY_OTLP_ENDPOINT"):
+                quality_env["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint
+            process = subprocess.Popen([str(ENGINE)], env=quality_env, stdout=subprocess.DEVNULL)
             self.stack.callback(stop, process)
             wait_http(self.quality_url + "/healthz", process)
             self.command("seed")

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	telemetry "github.com/ranajahanzaib/permit-data-quality-engine/packages/telemetry-go"
 	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/connectors"
 	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/pipeline"
 	"github.com/ranajahanzaib/permit-data-quality-engine/services/ingestion/internal/registry"
@@ -33,6 +34,23 @@ func main() {
 		os.Exit(2)
 	}
 	command := os.Args[1]
+	shutdown, err := telemetry.Init(context.Background(), "permitsignal-"+command)
+	if err != nil {
+		fatal(err)
+	}
+	shutdownTelemetry = shutdown
+	defer closeTelemetry()
+	if bind := os.Getenv("METRICS_BIND"); bind != "" {
+		stop, listenErr := telemetry.ServeMetrics(bind)
+		if listenErr != nil {
+			fatal(listenErr)
+		}
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = stop(ctx)
+		}()
+	}
 	if command == "alerts" {
 		if len(os.Args) != 2 {
 			fatal(fmt.Errorf("alerts accepts no arguments"))
@@ -93,7 +111,7 @@ func main() {
 		return
 	}
 	path := *registryPath
-	var err error
+	// The registry may be supplied explicitly or discovered from the project root.
 	if path == "" {
 		path, err = registry.FindPath()
 		if err != nil {
@@ -206,4 +224,15 @@ func main() {
 		fatal(err)
 	}
 }
-func fatal(err error) { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
+
+var shutdownTelemetry func(context.Context) error
+
+func closeTelemetry() {
+	if shutdownTelemetry == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = shutdownTelemetry(ctx)
+}
+func fatal(err error) { fmt.Fprintln(os.Stderr, err); closeTelemetry(); os.Exit(1) }

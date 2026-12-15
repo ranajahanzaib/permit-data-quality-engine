@@ -6,6 +6,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+from permitsignal_analytics.telemetry import initialize
 from permitsignal_analytics.publisher import publish
 from permitsignal_analytics.reports import capture, render, _hash
 
@@ -23,6 +24,7 @@ def timestamp(value: str) -> datetime:
 
 
 def main() -> None:
+    initialize()
     parser = argparse.ArgumentParser(prog="permitsignal-analytics")
     sub = parser.add_subparsers(dest="command", required=True)
     export = sub.add_parser("publish", help="publish an immutable Parquet snapshot")
