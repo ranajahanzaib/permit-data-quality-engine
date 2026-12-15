@@ -93,6 +93,28 @@ paths:
         "400": { description: Invalid limit or incomplete version pair }
         "401": { description: Authentication required }
         "503": { description: History unavailable }
+  /v1/dead-letters/jobs:
+    get:
+      summary: List jobs dead-letter metadata
+      parameters:
+        - { name: source, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200": { description: Dead-letter metadata without raw payloads }
+        "400": { description: Invalid filter }
+        "401": { description: Authentication required }
+        "503": { description: Dead-letter storage unavailable }
+  /v1/dead-letters/records:
+    get:
+      summary: List records dead-letter metadata
+      parameters:
+        - { name: source, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200": { description: Dead-letter metadata without raw payloads }
+        "400": { description: Invalid filter }
+        "401": { description: Authentication required }
+        "503": { description: Dead-letter storage unavailable }
   /v1/overview:
     get:
       summary: Read persisted source, permit, run, and confidence totals

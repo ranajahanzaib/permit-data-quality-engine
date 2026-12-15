@@ -32,14 +32,15 @@ type Config struct {
 	JobID                                                                   int64
 }
 type RunResult struct {
-	RunID     string `json:"runId"`
-	SourceID  string `json:"sourceId"`
-	Mode      string `json:"mode"`
-	Pages     int    `json:"pages"`
-	Fetched   int    `json:"recordsFetched"`
-	Processed int    `json:"recordsProcessed"`
-	State     string `json:"state"`
-	Complete  bool   `json:"complete"`
+	RunID       string `json:"runId"`
+	SourceID    string `json:"sourceId"`
+	Mode        string `json:"mode"`
+	Pages       int    `json:"pages"`
+	Fetched     int    `json:"recordsFetched"`
+	Processed   int    `json:"recordsProcessed"`
+	Quarantined int    `json:"recordsQuarantined"`
+	State       string `json:"state"`
+	Complete    bool   `json:"complete"`
 }
 type canonicalResponse struct {
 	Record     json.RawMessage `json:"record"`
@@ -127,6 +128,7 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 	if err != nil {
 		return result, err
 	}
+	defer connectors.Close(c)
 	runID := uuid.New()
 	result = RunResult{RunID: runID.String(), SourceID: source.ID, Mode: syncMode, State: "running"}
 	var jobID any
@@ -150,7 +152,7 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 		result.State = state
 		finalCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_, finalizeErr := pool.Exec(finalCtx, `UPDATE ingestion_runs SET state=$2,finished_at=now(),records_fetched=$3,records_processed=$4,pages_fetched=$5,error_class=$6,error_message=$7 WHERE id=$1`, runID, state, result.Fetched, result.Processed, result.Pages, errorClass(err), safeError(err))
+		_, finalizeErr := pool.Exec(finalCtx, `UPDATE ingestion_runs SET state=$2,finished_at=now(),records_fetched=$3,records_processed=$4,pages_fetched=$5,error_class=$6,error_message=$7,records_quarantined=$8 WHERE id=$1`, runID, state, result.Fetched, result.Processed, result.Pages, errorClass(err), safeError(err), result.Quarantined)
 		if finalizeErr != nil {
 			result.State = "failed"
 			err = errors.Join(err, fmt.Errorf("finalize ingestion run: %w", finalizeErr))
@@ -191,10 +193,18 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 			result.Complete = true
 			break
 		}
-		key := fmt.Sprintf("%s/%s/page-%06d.json", source.ID, runID.String(), pageNo)
+		mediaType := page.MediaType
+		if mediaType == "" {
+			mediaType = "application/json"
+		}
+		extension := "json"
+		if mediaType == "text/csv" {
+			extension = "csv"
+		}
+		key := fmt.Sprintf("%s/%s/page-%06d.%s", source.ID, runID.String(), pageNo, extension)
 		digest := sha256.Sum256(page.Raw)
 		checksum := hex.EncodeToString(digest[:])
-		if _, e = s3.PutObject(ctx, cfg.S3Bucket, key, bytes.NewReader(page.Raw), int64(len(page.Raw)), minio.PutObjectOptions{ContentType: "application/json", UserMetadata: map[string]string{"sha256": checksum, "source-id": source.ID}}); e != nil {
+		if _, e = s3.PutObject(ctx, cfg.S3Bucket, key, bytes.NewReader(page.Raw), int64(len(page.Raw)), minio.PutObjectOptions{ContentType: mediaType, UserMetadata: map[string]string{"sha256": checksum, "source-id": source.ID}}); e != nil {
 			err = e
 			return result, err
 		}
@@ -204,18 +214,28 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 			return result, err
 		}
 		var rawArtifactID int64
-		e = tx.QueryRow(ctx, `INSERT INTO raw_artifacts(run_id,source_id,object_key,sha256,byte_length,page_number) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, runID, source.ID, key, checksum, len(page.Raw), pageNo).Scan(&rawArtifactID)
-		for _, row := range page.Records {
+		pageProcessed, pageQuarantined := 0, 0
+		e = tx.QueryRow(ctx, `INSERT INTO raw_artifacts(run_id,source_id,object_key,sha256,byte_length,page_number,media_type,identity_field) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, runID, source.ID, key, checksum, len(page.Raw), pageNo, mediaType, schema.IdentityField).Scan(&rawArtifactID)
+		for rowIndex, row := range page.Records {
 			if e != nil {
 				break
 			}
-			idValue, ok := row[schema.IdentityField]
-			if !ok || idValue == nil {
-				e = fmt.Errorf("record missing discovered identity field %s", schema.IdentityField)
-				break
+			recordID, valid := sourceRecordIdentity(row, schema.IdentityField)
+			if !valid {
+				e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "invalid_identity")
+				if e == nil {
+					pageQuarantined++
+				}
+				continue
 			}
-			recordID := fmt.Sprint(idValue)
 			body, _ := json.Marshal(map[string]any{"source_id": source.ID, "municipality_id": strings.ToLower(strings.ReplaceAll(source.Municipality, " ", "-")), "source_record_id": recordID, "raw_record": row})
+			if len(body) > 2_000_000 {
+				e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "quality_payload_too_large")
+				if e == nil {
+					pageQuarantined++
+				}
+				continue
+			}
 			request, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(cfg.QualityURL, "/")+"/v1/process", bytes.NewReader(body))
 			if reqErr != nil {
 				e = reqErr
@@ -224,19 +244,39 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 			request.Header.Set("Content-Type", "application/json")
 			response, reqErr := quality.Do(request)
 			if reqErr != nil {
-				e = reqErr
+				if ctx.Err() != nil {
+					e = ctx.Err()
+				} else {
+					e = fmt.Errorf("%w: request failed", errQualityUnavailable)
+				}
 				break
+			}
+			if response.StatusCode == http.StatusRequestEntityTooLarge {
+				response.Body.Close()
+				e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "quality_payload_too_large")
+				if e == nil {
+					pageQuarantined++
+				}
+				continue
 			}
 			if response.StatusCode < 200 || response.StatusCode >= 300 {
 				response.Body.Close()
-				e = fmt.Errorf("quality engine returned HTTP %d", response.StatusCode)
+				if response.StatusCode == 429 || response.StatusCode >= 500 {
+					e = fmt.Errorf("%w: HTTP %d", errQualityUnavailable, response.StatusCode)
+				} else {
+					e = fmt.Errorf("quality engine returned HTTP %d", response.StatusCode)
+				}
 				break
 			}
 			var processed canonicalResponse
 			responseBytes, decodeErr := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
 			response.Body.Close()
 			if decodeErr == nil && len(responseBytes) > 2<<20 {
-				decodeErr = fmt.Errorf("quality engine response exceeded 2 MiB")
+				e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "quality_payload_too_large")
+				if e == nil {
+					pageQuarantined++
+				}
+				continue
 			}
 			if decodeErr == nil {
 				decodeErr = json.Unmarshal(responseBytes, &processed)
@@ -255,7 +295,7 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 			}
 			_, e = tx.Exec(ctx, `INSERT INTO canonical_permits(source_id,source_record_id,municipality_id,permit_number,content_fingerprint,mapping_version,contract_version,record,violations,confidence,last_run_id,raw_artifact_id,geom) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,permitsignal_safe_point($8::jsonb #>> '{fields,longitude}',$8::jsonb #>> '{fields,latitude}')) ON CONFLICT(source_id,source_record_id) DO UPDATE SET municipality_id=excluded.municipality_id,permit_number=excluded.permit_number,content_fingerprint=excluded.content_fingerprint,mapping_version=excluded.mapping_version,contract_version=excluded.contract_version,record=excluded.record,violations=excluded.violations,confidence=excluded.confidence,last_seen_at=now(),last_run_id=excluded.last_run_id,raw_artifact_id=excluded.raw_artifact_id,geom=excluded.geom`, source.ID, recordID, identity.MunicipalityID, identity.PermitNumber, identity.ContentFingerprint, identity.MappingVersion, identity.ContractVersion, []byte(processed.Record), coalesceJSON(processed.Violations), coalesceJSON(processed.Confidence), runID, rawArtifactID)
 			if e == nil {
-				result.Processed++
+				pageProcessed++
 			}
 		}
 		if e != nil {
@@ -279,6 +319,8 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 			err = e
 			return result, err
 		}
+		result.Processed += pageProcessed
+		result.Quarantined += pageQuarantined
 		result.Pages++
 		result.Fetched += len(page.Records)
 		cursor = page.NextCursor
@@ -361,7 +403,13 @@ func errorClass(err error) any {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, errQualityUnavailable) {
+		return "quality_unavailable"
+	}
 	var providerErr *connectors.ProviderError
+	if errors.As(err, &providerErr) && providerErr.Kind == connectors.CircuitOpen {
+		return "source_circuit_open"
+	}
 	if errors.As(err, &providerErr) && providerErr.Kind != connectors.Unsupported && !errors.Is(err, context.Canceled) {
 		return "upstream_" + string(providerErr.Kind)
 	}

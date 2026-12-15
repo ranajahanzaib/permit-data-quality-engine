@@ -14,17 +14,20 @@ type Registry struct {
 	Sources []Entry `json:"sources"`
 }
 type Entry struct {
-	ID               string `json:"id"`
-	Municipality     string `json:"municipality"`
-	Provider         string `json:"provider"`
-	DatasetID        string `json:"datasetId"`
-	Endpoint         string `json:"endpoint"`
-	MetadataEndpoint string `json:"metadataEndpoint"`
-	IdentityField    string `json:"identityField"`
+	ID                string  `json:"id"`
+	Municipality      string  `json:"municipality"`
+	Provider          string  `json:"provider"`
+	DatasetID         string  `json:"datasetId"`
+	Endpoint          string  `json:"endpoint"`
+	MetadataEndpoint  string  `json:"metadataEndpoint"`
+	IdentityField     string  `json:"identityField"`
+	CSVResourceURL    string  `json:"csvResourceUrl"`
+	CSVIdentityField  string  `json:"csvIdentityField"`
+	RequestsPerSecond float64 `json:"requestsPerSecond"`
 }
 
 func (e Entry) ConnectorSource() connectors.Source {
-	return connectors.Source{ID: e.ID, Municipality: e.Municipality, Provider: e.Provider, DatasetID: e.DatasetID, Endpoint: e.Endpoint, MetadataEndpoint: e.MetadataEndpoint, IdentityField: e.IdentityField}
+	return connectors.Source{ID: e.ID, Municipality: e.Municipality, Provider: e.Provider, DatasetID: e.DatasetID, Endpoint: e.Endpoint, MetadataEndpoint: e.MetadataEndpoint, IdentityField: e.IdentityField, CSVResourceURL: e.CSVResourceURL, CSVIdentityField: e.CSVIdentityField, RequestsPerSecond: e.RequestsPerSecond}
 }
 
 func Load(path string) (Registry, error) {
@@ -40,6 +43,12 @@ func Load(path string) (Registry, error) {
 	for _, s := range r.Sources {
 		if s.ID == "" || seen[s.ID] || s.Provider == "" || s.MetadataEndpoint == "" {
 			return Registry{}, errors.New("source registry contains an invalid or duplicate entry")
+		}
+		if s.RequestsPerSecond < 0 || s.RequestsPerSecond > 100 || (s.RequestsPerSecond > 0 && s.RequestsPerSecond < 0.01) {
+			return Registry{}, errors.New("requestsPerSecond must be zero or between 0.01 and 100")
+		}
+		if (s.CSVResourceURL == "") != (s.CSVIdentityField == "") || (s.CSVResourceURL != "" && s.Provider != "CKAN") {
+			return Registry{}, errors.New("CSV fallback requires a CKAN source, resource URL and identity field")
 		}
 		seen[s.ID] = true
 	}

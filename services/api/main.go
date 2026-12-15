@@ -220,6 +220,8 @@ func main() {
 	mux.HandleFunc("GET /v1/sources/{sourceID}/schedule", s.getSchedule)
 	mux.HandleFunc("PUT /v1/sources/{sourceID}/schedule", s.putSchedule)
 	mux.HandleFunc("GET /v1/jobs/{jobID}", s.getJob)
+	mux.HandleFunc("GET /v1/dead-letters/jobs", s.deadLetterJobs)
+	mux.HandleFunc("GET /v1/dead-letters/records", s.deadLetterRecords)
 	mux.HandleFunc("POST /v1/jobs/{jobID}/cancel", s.cancelJob)
 	mux.HandleFunc("POST /v1/jobs/{jobID}/retry", s.retryJob)
 	mux.HandleFunc("GET /v1/incidents", s.incidents)
@@ -651,6 +653,10 @@ func (s *server) retryJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	details, _ := json.Marshal(map[string]any{"jobId": job.ID, "sourceJobId": id})
+	if _, err = tx.Exec(ctx, `UPDATE ingestion_dead_letter_jobs SET retry_job_id=$2,retried_at=now() WHERE job_id=$1`, id, job.ID); err != nil {
+		writeError(w, 503, "job retry unavailable")
+		return
+	}
 	if _, err = tx.Exec(ctx, `INSERT INTO audit_events(actor,action,target_type,target_id,details) VALUES($1,'job.retried','job',$2,$3)`, actor, strconv.FormatInt(job.ID, 10), details); err != nil {
 		writeError(w, 503, "job retry audit unavailable")
 		return

@@ -12,7 +12,7 @@ Start with `docker compose ps`, the [health checks](observability.md) and the af
 ## Source and worker failures
 
 - **Discovery fails** — Run `cd services/ingestion && go run ./cmd/ingestion discover <source-id>` from a host with upstream network access. Check the official endpoint and provider response. Redirects and oversized responses are rejected.
-- **Identity is unverified** — Review the provider schema and stable record key. Socrata requires a reviewed registry identity; CKAN requires DataStore records. Do not substitute a permit number without checking uniqueness and stability.
+- **Identity is unverified** — Review the provider schema and stable record key. Socrata requires a reviewed registry identity; CKAN requires DataStore `_id` or an explicitly configured CSV identity. Do not substitute a permit number without checking uniqueness and stability.
 - **Queued job stays queued** — Start `make worker` and check its database, S3 and quality service settings. A running job for the same source can delay a queued job. Check the job's lease and cancellation state.
 - **Quality service errors** — Check the quality engine health route and `QUALITY_ENGINE_URL`. Verify that the registry points to a mapping with the matching source ID and supported target names.
 - **Object store errors** — Check the SeaweedFS container, endpoint, bucket and credentials. Failed database transactions can leave uploaded objects without references. Automatic reconciliation is unavailable.
@@ -26,3 +26,5 @@ Start with `docker compose ps`, the [health checks](observability.md) and the af
 - **Analytics output is empty** — Check canonical record counts and the database URL used by `make analytics`. An empty source database produces a manifest without Parquet files.
 
 For persistent failures, inspect `docker compose logs api` or `docker compose logs quality-engine` and the host worker output. Include sanitized error classes, timestamps, source IDs and run IDs in the incident record.
+
+See [connector resilience](connector-resilience.md) for circuit recovery, CSV checkpoints and dead-letter inspection.

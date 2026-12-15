@@ -104,13 +104,13 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 			}
 		}
 		result.State = state
-		_, _ = pool.Exec(context.Background(), `UPDATE ingestion_runs SET state=$2,finished_at=now(),records_fetched=$3,records_processed=$4,pages_fetched=$5,error_class=$6,error_message=$7 WHERE id=$1`, runID, state, result.Fetched, result.Processed, result.Pages, errorClass(err), safeError(err))
+		_, _ = pool.Exec(context.Background(), `UPDATE ingestion_runs SET state=$2,finished_at=now(),records_fetched=$3,records_processed=$4,pages_fetched=$5,error_class=$6,error_message=$7,records_quarantined=$8 WHERE id=$1`, runID, state, result.Fetched, result.Processed, result.Pages, errorClass(err), safeError(err), result.Quarantined)
 	}()
 	var totalArtifacts int
 	if err = pool.QueryRow(ctx, `SELECT count(*) FROM raw_artifacts WHERE run_id=$1`, originalID).Scan(&totalArtifacts); err != nil {
 		return result, err
 	}
-	rows, err := pool.Query(ctx, `SELECT object_key,sha256,byte_length,page_number FROM raw_artifacts WHERE run_id=$1 ORDER BY page_number LIMIT $2`, originalID, maxPages)
+	rows, err := pool.Query(ctx, `SELECT object_key,sha256,byte_length,page_number,id,media_type,identity_field FROM raw_artifacts WHERE run_id=$1 ORDER BY page_number LIMIT $2`, originalID, maxPages)
 	if err != nil {
 		return result, err
 	}
@@ -118,11 +118,14 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 		key, checksum string
 		length        int64
 		page          int
+		id            int64
+		mediaType     string
+		identity      *string
 	}
 	artifacts := make([]artifact, 0, maxPages)
 	for rows.Next() {
 		var a artifact
-		if err = rows.Scan(&a.key, &a.checksum, &a.length, &a.page); err != nil {
+		if err = rows.Scan(&a.key, &a.checksum, &a.length, &a.page, &a.id, &a.mediaType, &a.identity); err != nil {
 			rows.Close()
 			return result, err
 		}
@@ -160,7 +163,17 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 		if !strings.EqualFold(hex.EncodeToString(digest[:]), a.checksum) {
 			return result, fmt.Errorf("raw artifact page %d checksum mismatch", a.page)
 		}
-		records, decodeErr := connectors.DecodeRawPage(source.Provider, raw)
+		var records []connectors.Record
+		var decodeErr error
+		if source.Provider == "CKAN" && a.mediaType == "text/csv" {
+			records, decodeErr = connectors.DecodeCSVPage(raw)
+		} else {
+			records, decodeErr = connectors.DecodeRawPage(source.Provider, raw)
+		}
+		pageIdentity := identityField
+		if a.identity != nil && *a.identity != "" {
+			pageIdentity = *a.identity
+		}
 		if decodeErr != nil {
 			return result, fmt.Errorf("decode raw artifact page %d: %w", a.page, decodeErr)
 		}
@@ -168,11 +181,27 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 		if beginErr != nil {
 			return result, beginErr
 		}
-		for _, row := range records {
-			if err = processReplayRecord(ctx, tx, quality, cfg.QualityURL, source, identityField, runID, row); err != nil {
+		pageProcessed, pageQuarantined := 0, 0
+		for rowIndex, row := range records {
+			if _, valid := sourceRecordIdentity(row, pageIdentity); !valid {
+				err = recordDeadLetter(ctx, tx, source.ID, runID.String(), a.id, rowIndex, "invalid_identity")
+				if err != nil {
+					break
+				}
+				pageQuarantined++
+				continue
+			}
+			if err = processReplayRecord(ctx, tx, quality, cfg.QualityURL, source, pageIdentity, runID, a.id, row); err != nil {
+				if errors.Is(err, errRecordTooLarge) {
+					err = recordDeadLetter(ctx, tx, source.ID, runID.String(), a.id, rowIndex, "quality_payload_too_large")
+					if err == nil {
+						pageQuarantined++
+						continue
+					}
+				}
 				break
 			}
-			result.Processed++
+			pageProcessed++
 		}
 		if err != nil {
 			_ = tx.Rollback(ctx)
@@ -181,6 +210,8 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 		if err = tx.Commit(ctx); err != nil {
 			return result, err
 		}
+		result.Processed += pageProcessed
+		result.Quarantined += pageQuarantined
 		result.Pages++
 		result.Fetched += len(records)
 	}
@@ -219,13 +250,15 @@ func replayIdentityField(provider string, metadata []byte, configured string) (s
 	}
 }
 
-func processReplayRecord(ctx context.Context, tx pgx.Tx, quality *http.Client, qualityURL string, source registry.Entry, identityField string, runID uuid.UUID, row connectors.Record) error {
-	idValue, ok := row[identityField]
-	if !ok || idValue == nil {
-		return fmt.Errorf("record missing discovered identity field %s", identityField)
+func processReplayRecord(ctx context.Context, tx pgx.Tx, quality *http.Client, qualityURL string, source registry.Entry, identityField string, runID uuid.UUID, artifactID int64, row connectors.Record) error {
+	recordID, valid := sourceRecordIdentity(row, identityField)
+	if !valid {
+		return fmt.Errorf("record has invalid source identity")
 	}
-	recordID := fmt.Sprint(idValue)
 	body, _ := json.Marshal(map[string]any{"source_id": source.ID, "municipality_id": strings.ToLower(strings.ReplaceAll(source.Municipality, " ", "-")), "source_record_id": recordID, "raw_record": row})
+	if len(body) > 2_000_000 {
+		return errRecordTooLarge
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(qualityURL, "/")+"/v1/process", bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -233,10 +266,19 @@ func processReplayRecord(ctx context.Context, tx pgx.Tx, quality *http.Client, q
 	request.Header.Set("Content-Type", "application/json")
 	response, err := quality.Do(request)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: request failed", errQualityUnavailable)
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusRequestEntityTooLarge {
+		return errRecordTooLarge
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if response.StatusCode == 429 || response.StatusCode >= 500 {
+			return fmt.Errorf("%w: HTTP %d", errQualityUnavailable, response.StatusCode)
+		}
 		return fmt.Errorf("quality engine returned HTTP %d", response.StatusCode)
 	}
 	var processed canonicalResponse
@@ -245,7 +287,7 @@ func processReplayRecord(ctx context.Context, tx pgx.Tx, quality *http.Client, q
 		return err
 	}
 	if len(responseBytes) > 2<<20 {
-		return fmt.Errorf("quality engine response exceeded 2 MiB")
+		return errRecordTooLarge
 	}
 	if err = json.Unmarshal(responseBytes, &processed); err != nil {
 		return err
@@ -257,6 +299,6 @@ func processReplayRecord(ctx context.Context, tx pgx.Tx, quality *http.Client, q
 	if identity.SourceRecordID != recordID {
 		return fmt.Errorf("quality engine identity mismatch")
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO canonical_permits(source_id,source_record_id,municipality_id,permit_number,content_fingerprint,mapping_version,contract_version,record,violations,confidence,last_run_id,geom) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,permitsignal_safe_point($8::jsonb #>> '{fields,longitude}',$8::jsonb #>> '{fields,latitude}')) ON CONFLICT(source_id,source_record_id) DO UPDATE SET municipality_id=excluded.municipality_id,permit_number=excluded.permit_number,content_fingerprint=excluded.content_fingerprint,mapping_version=excluded.mapping_version,contract_version=excluded.contract_version,record=excluded.record,violations=excluded.violations,confidence=excluded.confidence,last_run_id=excluded.last_run_id,geom=excluded.geom`, source.ID, recordID, identity.MunicipalityID, identity.PermitNumber, identity.ContentFingerprint, identity.MappingVersion, identity.ContractVersion, []byte(processed.Record), coalesceJSON(processed.Violations), coalesceJSON(processed.Confidence), runID)
+	_, err = tx.Exec(ctx, `INSERT INTO canonical_permits(source_id,source_record_id,municipality_id,permit_number,content_fingerprint,mapping_version,contract_version,record,violations,confidence,last_run_id,raw_artifact_id,geom) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,permitsignal_safe_point($8::jsonb #>> '{fields,longitude}',$8::jsonb #>> '{fields,latitude}')) ON CONFLICT(source_id,source_record_id) DO UPDATE SET municipality_id=excluded.municipality_id,permit_number=excluded.permit_number,content_fingerprint=excluded.content_fingerprint,mapping_version=excluded.mapping_version,contract_version=excluded.contract_version,record=excluded.record,violations=excluded.violations,confidence=excluded.confidence,last_run_id=excluded.last_run_id,raw_artifact_id=excluded.raw_artifact_id,geom=excluded.geom`, source.ID, recordID, identity.MunicipalityID, identity.PermitNumber, identity.ContentFingerprint, identity.MappingVersion, identity.ContractVersion, []byte(processed.Record), coalesceJSON(processed.Violations), coalesceJSON(processed.Confidence), runID, artifactID)
 	return err
 }

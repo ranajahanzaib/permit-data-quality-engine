@@ -1,4 +1,4 @@
-.PHONY: setup dev dev-web down migrate seed ingest worker analytics rescore test-confidence-sql test build
+.PHONY: setup dev dev-web down migrate seed ingest worker analytics rescore test-confidence-sql test-dead-letters-sql test build
 
 -include .env
 
@@ -48,6 +48,7 @@ migrate:
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0005_record_raw_lineage.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0006_verified_geography.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0007_confidence_history.sql
+	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0008_connector_dead_letters.sql
 
 seed:
 	cd services/ingestion && $(GO_ENV) DATABASE_URL='$(DATABASE_URL)' go run ./cmd/ingestion seed
@@ -86,3 +87,6 @@ rescore:
 
 test-confidence-sql:
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal < tests/sql/confidence_history.sql
+
+test-dead-letters-sql:
+	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal < tests/sql/dead_letters.sql
