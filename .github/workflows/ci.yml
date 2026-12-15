@@ -9,6 +9,18 @@ on:
 jobs:
   ingestion:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
       - uses: actions/checkout@v4
       - name: Set up Go
@@ -19,6 +31,11 @@ jobs:
       - name: Test ingestion service
         working-directory: services/ingestion
         run: go test ./...
+      - name: Test incident policies and delivery
+        working-directory: services/ingestion
+        env:
+          TEST_ALERTS_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres?sslmode=disable
+        run: go test -count=1 -run '^TestIncidentPolicyIntegration$' ./internal/pipeline
       - name: Build ingestion service
         working-directory: services/ingestion
         run: go build ./...

@@ -219,6 +219,32 @@ func TestCKANDiscoversDataStoreResourceAndPages(t *testing.T) {
 	}
 }
 
+func TestCKANMetadataIncludesStableFieldDefinitions(t *testing.T) {
+	raw := []byte(`{"success":true,"result":{"id":"package"}}`)
+	a := Schema{Fields: []Field{{Name: "z", Type: "text"}, {Name: "_id", Type: "int"}}}
+	b := Schema{Fields: []Field{{Name: "_id", Type: "int"}, {Name: "z", Type: "text"}}}
+	_, first, err := ckanSchemaMetadata(a, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, second, err := ckanSchemaMetadata(b, raw)
+	if err != nil || string(first) != string(second) {
+		t.Fatalf("unstable metadata: %s %s %v", first, second, err)
+	}
+	b.Fields[1].Type = "number"
+	_, changed, err := ckanSchemaMetadata(b, raw)
+	if err != nil || string(first) == string(changed) {
+		t.Fatalf("field change missing: %s %v", changed, err)
+	}
+	var decoded struct {
+		Fields  []Field         `json:"fields"`
+		Package json.RawMessage `json:"package"`
+	}
+	if err = json.Unmarshal(first, &decoded); err != nil || len(decoded.Fields) != 2 || string(decoded.Package) != string(raw) {
+		t.Fatalf("invalid metadata: %s %v", first, err)
+	}
+}
+
 func TestProviderRedirectsAreRejected(t *testing.T) {
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"columns":[]}`) }))
 	defer destination.Close()

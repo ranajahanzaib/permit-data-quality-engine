@@ -17,6 +17,8 @@ Both API health routes ping PostgreSQL with a two-second timeout. The quality se
 
 Use Pipeline Runs in the workbench to inspect source, state, page and record counts. Job state and schedules are stored in PostgreSQL. Workers lease jobs for 30 seconds, heartbeat every second, and recover expired leases up to three attempts. Failed jobs open or reopen a deduplicated incident. Use the Incidents workspace to review and acknowledge or resolve the incident.
 
+The [incident alerting service](incident-alerting.md) also evaluates source and quality conditions, maintains timelines and delivers configured webhook or email notifications.
+
 A worker logs failed job IDs and a sanitized error. Audit events record the actor and operational mutations. For raw provenance, follow the record's [lineage](data-lineage.md) to its run and artifact digest. Do not copy raw payloads into logs or incident notes.
 
 ## Operational queries

@@ -1,4 +1,4 @@
-.PHONY: setup dev dev-web down migrate seed ingest worker analytics analytics-api reports rescore storage test-confidence-sql test-dead-letters-sql test-storage-sql test build
+.PHONY: alerts setup dev dev-web down migrate seed ingest worker analytics analytics-api reports rescore storage test-confidence-sql test-dead-letters-sql test-storage-sql test build
 
 -include .env
 
@@ -32,7 +32,7 @@ setup:
 	cd services/analytics && UV_CACHE_DIR=$(CURDIR)/.cache/uv uv sync --locked
 
 dev:
-	docker compose up -d postgres object-store quality-engine api
+	docker compose up -d postgres object-store quality-engine api alerts
 	cd apps/web && pnpm build && PORT=$$(node ../../scripts/available-port.mjs $(WEB_PORT_START) $(WEB_PORT_END)) pnpm start
 
 dev-web:
@@ -52,6 +52,10 @@ migrate:
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0008_connector_dead_letters.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0009_pipeline_storage_lifecycle.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0010_analytics_history.sql
+	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0011_incident_alerting.sql
+
+alerts:
+	cd services/ingestion && $(GO_ENV) DATABASE_URL='$(DATABASE_URL)' go run ./cmd/ingestion alerts
 
 STORAGE_ACTION ?= report
 STORAGE_DAYS ?= 0

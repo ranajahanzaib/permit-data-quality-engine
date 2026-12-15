@@ -29,10 +29,21 @@ type discovery struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ingestion discover|ingest|worker|seed|rescore|storage [options] [source-id|all]")
+		fmt.Fprintln(os.Stderr, "usage: ingestion discover|ingest|worker|seed|rescore|storage|alerts [options] [source-id|all]")
 		os.Exit(2)
 	}
 	command := os.Args[1]
+	if command == "alerts" {
+		if len(os.Args) != 2 {
+			fatal(fmt.Errorf("alerts accepts no arguments"))
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := pipeline.RunAlerts(ctx, os.Getenv("DATABASE_URL")); err != nil && !errors.Is(err, context.Canceled) {
+			fatal(err)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("discover", flag.ExitOnError)
 	registryPath := fs.String("registry", "", "source registry path")
 	maxPages := fs.Int("max-pages", 1, "bounded ingestion page limit")

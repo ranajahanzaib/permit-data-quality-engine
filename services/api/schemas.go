@@ -133,7 +133,7 @@ func parseSnapshotFields(provider string, raw []byte) []schemaField {
 				add(asString(c["fieldName"]), asString(c["dataTypeName"]), nil)
 			}
 		}
-	case "ArcGIS REST":
+	case "ArcGIS REST", "CKAN":
 		if fs, ok := root["fields"].([]any); ok {
 			for _, v := range fs {
 				f, _ := v.(map[string]any)
