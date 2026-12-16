@@ -22,6 +22,15 @@ func (s *server) runStages(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	var exists bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ingestion_runs WHERE id=$1::uuid)`, id).Scan(&exists); err != nil {
+		writeError(w, 503, "pipeline stages unavailable")
+		return
+	}
+	if !exists {
+		writeError(w, 404, "run not found")
+		return
+	}
 	rows, err := s.db.Query(ctx, `SELECT jsonb_build_object(
 	  'stage',stage,'sequence',sequence,'status',status,'startedAt',started_at,
 	  'finishedAt',finished_at,'durationMs',duration_ms,'records',records,

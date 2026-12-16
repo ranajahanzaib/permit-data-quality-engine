@@ -1,26 +1,31 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 var reportIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var reportNames = map[string]bool{
 	"municipality-reliability": true, "weekly-source-health": true, "data-quality-assessment": true,
 	"field-completeness": true, "schema-evolution": true, "confidence-distribution": true,
-	"duplicate-resolution": true, "ingestion-performance": true,
+	"duplicate-resolution": true, "ingestion-performance": true, "current-quality-snapshot": true,
 }
 var reportFormats = map[string]string{
-	"html": "text/html; charset=utf-8", "pdf": "application/pdf", "csv": "text/csv; charset=utf-8", "parquet": "application/vnd.apache.parquet",
+	"html": "text/html; charset=utf-8", "pdf": "application/pdf", "csv": "text/csv; charset=utf-8", "parquet": "application/vnd.apache.parquet", "json": "application/json",
 }
 
 type reportArtifact struct {
@@ -91,6 +96,84 @@ func (s *server) reportSnapshots(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].GeneratedAt > items[j].GeneratedAt })
 	writeJSON(w, 200, map[string]any{"items": items})
+}
+
+func (s *server) createReport(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	var request struct {
+		Report string `json:"report"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil && err != io.EOF {
+		writeError(w, 400, "invalid report request")
+		return
+	}
+	if request.Report == "" {
+		request.Report = "current-quality-snapshot"
+	}
+	if request.Report != "current-quality-snapshot" {
+		writeError(w, 400, "unsupported report type")
+		return
+	}
+	recorder := httptest.NewRecorder()
+	s.qualityReport(recorder, r)
+	if recorder.Code != http.StatusOK {
+		writeError(w, recorder.Code, "quality snapshot unavailable")
+		return
+	}
+	content := recorder.Body.Bytes()
+	var idBytes [16]byte
+	if _, err := rand.Read(idBytes[:]); err != nil {
+		writeError(w, 500, "report identifier unavailable")
+		return
+	}
+	idHex := hex.EncodeToString(idBytes[:])
+	id := fmt.Sprintf("%s-%s-%s-%s-%s", idHex[:8], idHex[8:12], idHex[12:16], idHex[16:20], idHex[20:])
+	now := time.Now().UTC()
+	filename := request.Report + ".json"
+	sum := sha256.Sum256(content)
+	manifest := reportManifest{SnapshotID: id, GeneratedAt: now.Format(time.RFC3339Nano),
+		MethodologyVersion: "current-quality-snapshot", Period: json.RawMessage(`{"kind":"current"}`),
+		Reports: []string{request.Report}, Formats: []string{"json"},
+		Artifacts: map[string]reportArtifact{filename: {SHA256: hex.EncodeToString(sum[:]), Bytes: int64(len(content))}}}
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		writeError(w, 500, "report manifest unavailable")
+		return
+	}
+	root := reportsRoot()
+	if err = os.MkdirAll(root, 0750); err != nil {
+		writeError(w, 503, "report storage unavailable")
+		return
+	}
+	staging, err := os.MkdirTemp(root, ".report-")
+	if err != nil {
+		writeError(w, 503, "report storage unavailable")
+		return
+	}
+	defer os.RemoveAll(staging)
+	if err = os.WriteFile(filepath.Join(staging, filename), content, 0640); err == nil {
+		err = os.WriteFile(filepath.Join(staging, "manifest.json"), manifestBytes, 0640)
+	}
+	final := filepath.Join(root, id)
+	if err == nil {
+		err = os.Rename(staging, final)
+	}
+	if err != nil {
+		writeError(w, 503, "report storage unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	details, _ := json.Marshal(map[string]any{"snapshotId": id, "report": request.Report, "format": "json"})
+	if _, err = s.db.Exec(ctx, `INSERT INTO audit_events(actor,action,target_type,target_id,details) VALUES($1,'report.generated','report',$2,$3)`, principalFromRequest(r).Username, id, details); err != nil {
+		_ = os.RemoveAll(final)
+		writeError(w, 503, "report audit unavailable")
+		return
+	}
+	w.Header().Set("Location", "/v1/reports/snapshots/"+id+"/current-quality-snapshot/json")
+	writeJSON(w, 201, map[string]any{"snapshotId": id, "report": request.Report, "format": "json", "generatedAt": now})
 }
 
 func (s *server) downloadReport(w http.ResponseWriter, r *http.Request) {

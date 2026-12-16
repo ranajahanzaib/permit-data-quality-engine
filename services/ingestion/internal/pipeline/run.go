@@ -73,7 +73,11 @@ func SeedSources(ctx context.Context, databaseURL string, sources []registry.Ent
 	}
 	defer tx.Rollback(ctx)
 	for _, source := range sources {
-		_, err = tx.Exec(ctx, `INSERT INTO sources(id,municipality,provider,dataset_id,endpoint,metadata_endpoint) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET municipality=excluded.municipality,provider=excluded.provider,dataset_id=excluded.dataset_id,endpoint=excluded.endpoint,metadata_endpoint=excluded.metadata_endpoint`, source.ID, source.Municipality, source.Provider, source.DatasetID, source.Endpoint, source.MetadataEndpoint)
+		configuration, marshalErr := json.Marshal(source)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO sources(id,municipality,provider,dataset_id,endpoint,metadata_endpoint,configuration) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET municipality=excluded.municipality,provider=excluded.provider,dataset_id=excluded.dataset_id,endpoint=excluded.endpoint,metadata_endpoint=excluded.metadata_endpoint,configuration=excluded.configuration`, source.ID, source.Municipality, source.Provider, source.DatasetID, source.Endpoint, source.MetadataEndpoint, configuration)
 		if err != nil {
 			return err
 		}

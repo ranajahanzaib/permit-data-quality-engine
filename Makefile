@@ -53,6 +53,7 @@ migrate:
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0009_pipeline_storage_lifecycle.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0010_analytics_history.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0011_incident_alerting.sql
+	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0012_api_source_configuration.sql
 
 alerts:
 	cd services/ingestion && $(GO_ENV) DATABASE_URL='$(DATABASE_URL)' go run ./cmd/ingestion alerts

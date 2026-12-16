@@ -62,8 +62,16 @@ func RunWorker(ctx context.Context, cfg Config, sources registry.Registry, worke
 			return err
 		}
 		if found {
-			source, ok := sources.Find(job.SourceID)
-			if !ok {
+			source, enabled, sourceErr := workerSource(ctx, pool, sources, job.SourceID)
+			if sourceErr != nil {
+				_ = finishJob(context.Background(), pool, job.ID, workerID, "failed", errors.New("source configuration is unavailable"))
+				continue
+			}
+			if !enabled {
+				_ = finishJob(context.Background(), pool, job.ID, workerID, "failed", errors.New("source is disabled"))
+				continue
+			}
+			if source.ID == "" {
 				_ = finishJob(context.Background(), pool, job.ID, workerID, "failed", errors.New("source is missing from the configured registry"))
 				continue
 			}
@@ -93,6 +101,30 @@ func RunWorker(ctx context.Context, cfg Config, sources registry.Registry, worke
 		case <-timer.C:
 		}
 	}
+}
+
+func workerSource(ctx context.Context, pool *pgxpool.Pool, configured registry.Registry, sourceID string) (registry.Entry, bool, error) {
+	var source registry.Entry
+	var enabled bool
+	var raw []byte
+	err := pool.QueryRow(ctx, `SELECT enabled,configuration FROM sources WHERE id=$1`, sourceID).Scan(&enabled, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		source, enabled = configured.Find(sourceID)
+		return source, enabled, nil
+	}
+	if err != nil {
+		return registry.Entry{}, false, err
+	}
+	if err = json.Unmarshal(raw, &source); err != nil {
+		return registry.Entry{}, false, err
+	}
+	if source.ID == "" {
+		source, _ = configured.Find(sourceID)
+	}
+	if source.ID != sourceID || source.Provider == "" || source.MetadataEndpoint == "" {
+		return registry.Entry{}, false, errors.New("invalid source configuration")
+	}
+	return source, enabled, nil
 }
 
 func observeWorker(ctx context.Context, pool *pgxpool.Pool) {
