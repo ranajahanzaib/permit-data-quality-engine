@@ -238,7 +238,8 @@ func roleMayAccess(userRole role, method, path string) bool {
 	if userRole != roleDataEngineer {
 		return false
 	}
-	return method == http.MethodPost && (path == "/v1/duplicates/discover" || strings.HasPrefix(path, "/v1/sources/") && strings.HasSuffix(path, "/sync") || strings.HasPrefix(path, "/v1/jobs/") && (strings.HasSuffix(path, "/cancel") || strings.HasSuffix(path, "/retry")) || strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/replay")) ||
+	return method == http.MethodPost && (path == "/v1/sources" || path == "/v1/reports" || path == "/v1/duplicates/discover" || strings.HasPrefix(path, "/v1/sources/") && strings.HasSuffix(path, "/sync") || strings.HasPrefix(path, "/v1/jobs/") && (strings.HasSuffix(path, "/cancel") || strings.HasSuffix(path, "/retry")) || strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/replay")) ||
+		method == http.MethodPatch && strings.HasPrefix(path, "/v1/sources/") && !strings.HasSuffix(path, "/schedule") ||
 		method == http.MethodPut && strings.HasPrefix(path, "/v1/sources/") && strings.HasSuffix(path, "/schedule")
 }
 

@@ -112,6 +112,13 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Test service contracts
         run: make test-contracts
+      - name: Verify generated operational API client
+        working-directory: packages/api-client
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm generate
+          git diff --exit-code -- src/schema.d.ts
+          pnpm typecheck
 
   integration:
     runs-on: ubuntu-latest

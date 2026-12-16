@@ -103,7 +103,7 @@ paths:
       parameters:
         - { name: snapshotID, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: report, in: path, required: true, schema: { type: string } }
-        - { name: format, in: path, required: true, schema: { type: string, enum: [html, pdf, csv, parquet] } }
+        - { name: format, in: path, required: true, schema: { type: string, enum: [html, pdf, csv, parquet, json] } }
       responses:
         "200":
           description: Report file attachment
@@ -230,6 +230,7 @@ paths:
       responses:
         "200": { description: Stage status, timings, counts and throughput }
         "400": { description: Invalid run identifier }
+        "404": { description: Run not found }
         "401": { description: Authentication required }
         "503": { description: Stage history unavailable }
   /v1/overview:
@@ -661,6 +662,253 @@ paths:
         "200": { description: Updated incident and audit event }
         "404": { description: Incident not found }
         "409": { description: Invalid status transition }
+  /v1/sources:
+    get:
+      operationId: listSources
+      summary: List configured ingestion sources
+      responses:
+        "200":
+          description: Source configuration and enabled state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SourceList" }
+        "401": { description: Authentication required }
+        "503": { description: Source registry unavailable }
+    post:
+      operationId: createSource
+      summary: Register an ingestion source
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/SourceConfiguration"
+                - type: object
+                  properties:
+                    enabled: { type: boolean, default: true }
+      responses:
+        "201":
+          description: Source registered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Source" }
+        "400": { description: Invalid source configuration }
+        "401": { description: Authentication required }
+        "403": { description: Data engineer or administrator access required }
+        "409": { description: Source identifier already exists }
+  /v1/sources/{sourceID}:
+    parameters:
+      - { name: sourceID, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,127}$' } }
+    get:
+      operationId: getSource
+      summary: Read a source configuration
+      responses:
+        "200":
+          description: Source configuration and enabled state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Source" }
+        "404": { description: Source not found }
+    patch:
+      operationId: updateSource
+      summary: Update source settings or enabled state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                municipality: { type: string }
+                provider: { type: string, enum: [Socrata, "ArcGIS REST", CARTO, CKAN] }
+                datasetId: { type: string }
+                endpoint: { type: string, format: uri }
+                metadataEndpoint: { type: string, format: uri }
+                identityField: { type: string }
+                csvResourceUrl: { type: string, format: uri }
+                csvIdentityField: { type: string }
+                requestsPerSecond: { type: number, minimum: 0, maximum: 100 }
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: Updated source configuration
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Source" }
+        "400": { description: Invalid source configuration }
+        "403": { description: Data engineer or administrator access required }
+        "404": { description: Source not found }
+  /v1/events:
+    get:
+      operationId: streamEvents
+      summary: Stream ingestion progress, incident updates, and operational activity
+      description: Authenticated Server-Sent Events stream. Send the last received event identifier in Last-Event-ID to resume.
+      responses:
+        "200":
+          description: Event stream
+          content:
+            text/event-stream:
+              schema: { type: string, description: SSE event frames with activity, ingestion, or incident data }
+        "400": { description: Invalid event cursor }
+        "401": { description: Authentication required }
+  /v1/runs/{runID}:
+    parameters:
+      - { name: runID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getRun
+      summary: Read an ingestion run
+      responses:
+        "200":
+          description: Run state, counts, errors and trace identifier
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IngestionRun" }
+        "400": { description: Invalid run identifier }
+        "404": { description: Run not found }
+  /v1/runs/{runID}/logs:
+    get:
+      operationId: getRunLogs
+      summary: Read structured stage logs for a run
+      parameters:
+        - { $ref: "#/components/parameters/limit" }
+      responses:
+        "200":
+          description: Stage events and safe error classifications
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunLogs" }
+        "400": { description: Invalid run identifier or limit }
+        "404": { description: Run not found }
+  /v1/permits/{sourceID}/{recordID}:
+    parameters:
+      - { name: sourceID, in: path, required: true, schema: { type: string } }
+      - { name: recordID, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getPermit
+      summary: Read one canonical permit and its lineage identifiers
+      responses:
+        "200":
+          description: Canonical permit detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermitDetail" }
+        "404": { description: Permit not found }
+  /v1/permits/{sourceID}/{recordID}/versions:
+    parameters:
+      - { name: sourceID, in: path, required: true, schema: { type: string } }
+      - { name: recordID, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getPermitVersions
+      summary: Read historical canonical permit versions
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+      responses:
+        "200":
+          description: Immutable permit versions
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermitVersions" }
+  /v1/permits/{sourceID}/{recordID}/confidence:
+    parameters:
+      - { name: sourceID, in: path, required: true, schema: { type: string } }
+      - { name: recordID, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getPermitConfidence
+      summary: Read confidence history for a permit
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: from, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: to, in: query, schema: { type: string, maxLength: 128 } }
+      responses:
+        "200":
+          description: Confidence observations or methodology comparison
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConfidenceHistory" }
+  /v1/permits/{sourceID}/{recordID}/lineage:
+    parameters:
+      - { name: sourceID, in: path, required: true, schema: { type: string } }
+      - { name: recordID, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getPermitLineage
+      summary: Read canonical and raw artifact lineage
+      responses:
+        "200":
+          description: Permit lineage and source run
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404": { description: Permit not found }
+  /v1/quality/violations:
+    get:
+      operationId: listQualityViolations
+      summary: List stored validation findings
+      parameters:
+        - { name: source, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: severity, in: query, schema: { type: string, enum: [error, warning, info] } }
+        - { $ref: "#/components/parameters/limit" }
+      responses:
+        "200":
+          description: Validation findings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QualityViolations" }
+        "400": { description: Invalid filter }
+  /v1/quality/completeness:
+    get:
+      operationId: getQualityCompleteness
+      summary: Read field completeness observations
+      parameters:
+        - { name: source, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        "200":
+          description: Completeness observations
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QualityCompleteness" }
+  /v1/quality/trends:
+    get:
+      operationId: getQualityTrends
+      summary: Read daily ingestion quality trends
+      parameters:
+        - { name: source, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 365, default: 30 } }
+      responses:
+        "200":
+          description: Daily run outcomes and record counts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QualityTrends" }
+  /v1/reports:
+    get:
+      operationId: listReports
+      summary: List generated report snapshots
+      responses:
+        "200":
+          description: Published report snapshots
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReportList" }
+    post:
+      operationId: createReport
+      summary: Generate a current quality snapshot
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                report: { type: string, enum: [current-quality-snapshot], default: current-quality-snapshot }
+      responses:
+        "201":
+          description: Report snapshot created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReportCreated" }
+        "400": { description: Unsupported report type }
+        "403": { description: Data engineer or administrator access required }
 components:
   securitySchemes:
     sessionCookie:
@@ -676,3 +924,182 @@ components:
       in: query
       name: cursor
       schema: { type: string }
+  schemas:
+    SourceConfiguration:
+      type: object
+      required: [id, municipality, provider, datasetId, endpoint, metadataEndpoint, identityField]
+      properties:
+        id: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,127}$' }
+        municipality: { type: string, minLength: 1 }
+        provider: { type: string, enum: [Socrata, "ArcGIS REST", CARTO, CKAN] }
+        datasetId: { type: string, minLength: 1 }
+        endpoint: { type: string, format: uri }
+        metadataEndpoint: { type: string, format: uri }
+        identityField: { type: string, minLength: 1 }
+        csvResourceUrl: { type: string, format: uri }
+        csvIdentityField: { type: string }
+        requestsPerSecond: { type: number, minimum: 0, maximum: 100 }
+    Source:
+      allOf:
+        - $ref: "#/components/schemas/SourceConfiguration"
+        - type: object
+          required: [enabled]
+          properties:
+            enabled: { type: boolean }
+    SourceList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Source" }
+    IngestionRun:
+      type: object
+      required: [id, sourceId, state, mode, startedAt]
+      properties:
+        id: { type: string, format: uuid }
+        sourceId: { type: string }
+        state: { type: string }
+        mode: { type: string }
+        replayOfRunId: { type: [string, "null"], format: uuid }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: [string, "null"], format: date-time }
+        pagesFetched: { type: integer }
+        recordsFetched: { type: integer }
+        recordsProcessed: { type: integer }
+        recordsQuarantined: { type: integer }
+        traceId: { type: [string, "null"] }
+        errorClass: { type: [string, "null"] }
+        errorMessage: { type: [string, "null"] }
+    RunLog:
+      type: object
+      properties:
+        id: { type: integer }
+        at: { type: string, format: date-time }
+        stage: { type: string }
+        sequence: { type: integer }
+        status: { type: string }
+        durationMs: { type: [integer, "null"] }
+        records: { type: [integer, "null"] }
+        processed: { type: [integer, "null"] }
+        quarantined: { type: [integer, "null"] }
+        recordsPerSecond: { type: [number, "null"] }
+        errorClass: { type: [string, "null"] }
+        message: { type: string }
+    RunLogs:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/RunLog" } }
+    PermitDetail:
+      type: object
+      required: [sourceId, sourceRecordId, record, violations, confidence]
+      properties:
+        sourceId: { type: string }
+        sourceRecordId: { type: string }
+        municipalityId: { type: string }
+        permitNumber: { type: [string, "null"] }
+        record: { type: object, additionalProperties: true }
+        violations: { type: array, items: { type: object, additionalProperties: true } }
+        confidence: { type: object, additionalProperties: true }
+        mappingVersion: { type: string }
+        contractVersion: { type: string }
+        firstSeenAt: { type: string, format: date-time }
+        lastSeenAt: { type: string, format: date-time }
+        lastRunId: { type: string, format: uuid }
+    PermitVersion:
+      type: object
+      properties:
+        id: { type: integer }
+        sourceId: { type: string }
+        sourceRecordId: { type: string }
+        observedAt: { type: string, format: date-time }
+        contentFingerprint: { type: string }
+        mappingVersion: { type: string }
+        contractVersion: { type: string }
+        fields: { type: object, additionalProperties: true }
+        runId: { type: [string, "null"], format: uuid }
+    PermitVersions:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/PermitVersion" } }
+    ConfidenceHistory:
+      type: object
+      properties:
+        items: { type: array, items: { type: object, additionalProperties: true } }
+        fromVersion: { type: string }
+        toVersion: { type: string }
+        observations: { type: object, additionalProperties: true }
+        scoreDelta: { type: [number, "null"] }
+    QualityViolations:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              sourceId: { type: string }
+              sourceRecordId: { type: string }
+              municipalityId: { type: string }
+              permitNumber: { type: [string, "null"] }
+              violation: { type: object, additionalProperties: true }
+    QualityCompleteness:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              sourceId: { type: string }
+              field: { type: string }
+              observedAt: { type: string, format: date-time }
+              populated: { type: integer }
+              total: { type: integer }
+              ratio: { type: [number, "null"] }
+              runId: { type: [string, "null"], format: uuid }
+    QualityTrend:
+      type: object
+      properties:
+        day: { type: string, format: date }
+        sourceId: { type: [string, "null"] }
+        runs: { type: integer }
+        succeeded: { type: integer }
+        partial: { type: integer }
+        failed: { type: integer }
+        recordsFetched: { type: integer }
+        recordsProcessed: { type: integer }
+        recordsQuarantined: { type: integer }
+    QualityTrends:
+      type: object
+      required: [days, items, observedAt]
+      properties:
+        days: { type: integer }
+        items: { type: array, items: { $ref: "#/components/schemas/QualityTrend" } }
+        observedAt: { type: string, format: date-time }
+    ReportManifest:
+      type: object
+      properties:
+        snapshotId: { type: string, format: uuid }
+        generatedAt: { type: string, format: date-time }
+        methodologyVersion: { type: string }
+        period: {}
+        reports: { type: array, items: { type: string } }
+        formats: { type: array, items: { type: string } }
+    ReportList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ReportManifest" } }
+    ReportCreated:
+      type: object
+      required: [snapshotId, report, format, generatedAt]
+      properties:
+        snapshotId: { type: string, format: uuid }
+        report: { type: string, enum: [current-quality-snapshot] }
+        format: { type: string, enum: [json] }
+        generatedAt: { type: string, format: date-time }
