@@ -1,7 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import ReportSnapshots from "./ReportSnapshots";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 type Source = {
   id: string;
@@ -265,7 +265,10 @@ const nav = [
   { label: "Geographic coverage", icon: "◎", group: "GOVERNANCE" },
   { label: "Incidents", icon: "△", group: "GOVERNANCE" },
   { label: "Reports", icon: "▧", group: "GOVERNANCE" },
+  { label: "Configuration", icon: "⚙", group: "SYSTEM" },
+  { label: "Reliability Lab", icon: "⚗", group: "SYSTEM" },
 ];
+const dateRanges = ["24 hours", "7 days", "30 days", "All time"] as const;
 const fmt = (n?: number) =>
   n == null || !Number.isFinite(n)
     ? "—"
@@ -277,6 +280,12 @@ const date = (s?: string) =>
         timeStyle: "short",
       }).format(new Date(s))
     : "Not checked";
+const dateInRange = (value: string, range: (typeof dateRanges)[number]) => {
+  if (range === "All time") return true;
+  const age = Date.now() - new Date(value).getTime();
+  const limit = range === "24 hours" ? 24 * 60 * 60_000 : range === "7 days" ? 7 * 24 * 60 * 60_000 : 30 * 24 * 60 * 60_000;
+  return Number.isFinite(age) && age >= 0 && age <= limit;
+};
 export default function Home() {
   const [auth, setAuth] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -285,6 +294,19 @@ export default function Home() {
   const [checks, setChecks] = useState<Record<string, Observation>>({});
   const [busy, setBusy] = useState<string[]>([]);
   const [tab, setTab] = useState("Overview");
+  const [dateRange, setDateRange] = useState<(typeof dateRanges)[number]>("All time");
+  const [environment, setEnvironment] = useState<"connected" | "sandbox">("connected");
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const [globalSearch, setGlobalSearch] = useState("");
+  const [globalPermits, setGlobalPermits] = useState<PermitItem[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [toolbarOpen, setToolbarOpen] = useState(false);
+  const [notifications, setNotifications] = useState<Incident[]>([]);
+  const [urlReady, setUrlReady] = useState(false);
+  const globalSearchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState("All providers");
   const [view, setView] = useState<"table" | "cards">("table");
@@ -323,6 +345,90 @@ export default function Home() {
   const [syncPageSize, setSyncPageSize] = useState("100");
   const [backfillCursor, setBackfillCursor] = useState("");
   const [backfillKey, setBackfillKey] = useState("");
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedTab = params.get("tab");
+    const validTabs = ["Overview", ...nav.map((item) => item.label)];
+    if (requestedTab && validTabs.includes(requestedTab)) setTab(requestedTab);
+    const range = params.get("range");
+    if (dateRanges.includes(range as (typeof dateRanges)[number])) setDateRange(range as (typeof dateRanges)[number]);
+    setQuery(params.get("sourceQuery") || "");
+    setProvider(params.get("provider") || "All providers");
+    setPermitSearch(params.get("permitQuery") || "");
+    try {
+      const preferences = JSON.parse(localStorage.getItem("permitsignal:preferences") || "{}");
+      if (preferences.theme === "light" || preferences.theme === "dark") setTheme(preferences.theme);
+      if (preferences.environment === "connected" || preferences.environment === "sandbox") setEnvironment(preferences.environment);
+      if (!params.has("range") && dateRanges.includes(preferences.dateRange)) setDateRange(preferences.dateRange);
+    } catch { /* Ignore invalid local preferences. */ }
+    setUrlReady(true);
+  }, []);
+  useEffect(() => {
+    if (!urlReady) return;
+    const params = new URLSearchParams(window.location.search);
+    const values: Record<string, string> = { tab, range: dateRange, sourceQuery: query, provider, permitQuery: permitSearch };
+    for (const [key, value] of Object.entries(values)) {
+      if (!value || (key === "provider" && value === "All providers") || (key === "tab" && value === "Overview")) params.delete(key);
+      else params.set(key, value);
+    }
+    const search = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`);
+  }, [tab, dateRange, query, provider, permitSearch, urlReady]);
+  useEffect(() => {
+    const restoreView = () => {
+      const params = new URLSearchParams(window.location.search);
+      const requestedTab = params.get("tab");
+      if (requestedTab && ["Overview", ...nav.map((item) => item.label)].includes(requestedTab)) setTab(requestedTab);
+      else setTab("Overview");
+      const range = params.get("range");
+      if (dateRanges.includes(range as (typeof dateRanges)[number])) setDateRange(range as (typeof dateRanges)[number]);
+      setQuery(params.get("sourceQuery") || "");
+      setProvider(params.get("provider") || "All providers");
+      setPermitSearch(params.get("permitQuery") || "");
+    };
+    window.addEventListener("popstate", restoreView);
+    return () => window.removeEventListener("popstate", restoreView);
+  }, []);
+  useEffect(() => {
+    if (!urlReady) return;
+    localStorage.setItem("permitsignal:preferences", JSON.stringify({ theme, environment, dateRange }));
+    document.documentElement.dataset.theme = theme;
+  }, [theme, environment, dateRange, urlReady]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+        setPaletteQuery("");
+      }
+      if (event.key === "Escape") {
+        setPaletteOpen(false);
+        setSearchOpen(false);
+        setNotificationsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+  useEffect(() => {
+    if (!auth) return;
+    fetch("/api/operations/incidents?status=open&limit=8")
+      .then(async (response) => response.ok ? response.json() : { items: [] })
+      .then((body) => setNotifications(Array.isArray(body.items) ? body.items : []))
+      .catch(() => setNotifications([]));
+  }, [auth?.username]);
+  useEffect(() => {
+    const term = globalSearch.trim();
+    if (!auth || term.length < 2) { setGlobalPermits([]); return; }
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      fetch(`/api/operations/permits?limit=5&q=${encodeURIComponent(term)}`, { signal: controller.signal })
+        .then(async (response) => response.ok ? response.json() : { items: [] })
+        .then((body) => setGlobalPermits(Array.isArray(body.items) ? body.items : []))
+        .catch(() => { if (!controller.signal.aborted) setGlobalPermits([]); });
+    }, 220);
+    return () => { window.clearTimeout(timeout); controller.abort(); };
+  }, [auth?.username, globalSearch]);
   useEffect(() => {
     fetch("/api/auth/me")
       .then(async (response) => {
@@ -675,6 +781,13 @@ export default function Home() {
       ),
     [sources, query, provider],
   );
+  const globalSourceMatches = useMemo(() => {
+    const value = globalSearch.trim().toLowerCase();
+    return value ? sources.filter((source) => `${source.municipality} ${source.title} ${source.provider} ${source.datasetId}`.toLowerCase().includes(value)).slice(0, 5) : [];
+  }, [sources, globalSearch]);
+  const globalPermitMatches = useMemo(() => {
+    return globalPermits;
+  }, [globalPermits]);
   const reachable = Object.values(checks).filter(
     (c) => c.status === "reachable",
   ).length;
@@ -760,7 +873,7 @@ export default function Home() {
           </span>
           <span className="chev">⌄</span>
         </div>
-        {["OPERATIONS", "QUALITY", "GOVERNANCE"].map((group) => (
+        {["OPERATIONS", "QUALITY", "GOVERNANCE", "SYSTEM"].map((group) => (
           <div key={group}>
             <div className="nav-label">{group}</div>
             <nav>
@@ -801,10 +914,36 @@ export default function Home() {
             Workspace <span>/</span> <b>{tab}</b>
           </div>
           <div className="top-actions">
-            <span className="mode">
-              <i /> AUTHENTICATED ·{" "}
-              {auth.role.replaceAll("_", " ").toUpperCase()}
-            </span>
+            <div className="toolbar-menu-wrap">
+              <button className="help global-toolbar-trigger" aria-expanded={toolbarOpen} onClick={() => setToolbarOpen((open) => !open)}>⌘ <span>Controls</span></button>
+              {toolbarOpen && <div className="toolbar-panel">
+            <label className="top-control">ENVIRONMENT
+              <select aria-label="Environment context" value={environment} onChange={(event) => { const value = event.target.value as "connected" | "sandbox"; setEnvironment(value); if (value === "sandbox") setTab("Reliability Lab"); }}>
+                <option value="connected">Connected workspace</option>
+                <option value="sandbox">Isolated sandbox</option>
+              </select>
+            </label>
+            <label className="top-control">DATE RANGE
+              <select aria-label="Date range" value={dateRange} onChange={(event) => setDateRange(event.target.value as (typeof dateRanges)[number])}>
+                {dateRanges.map((range) => <option key={range}>{range}</option>)}
+              </select>
+            </label>
+            <div className="global-search-wrap" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSearchOpen(false); }}>
+              <label className="global-search">⌕ <input ref={globalSearchRef} value={globalSearch} onFocus={() => setSearchOpen(true)} onChange={(event) => { setGlobalSearch(event.target.value); setSearchOpen(true); }} placeholder="Search sources and permits" aria-label="Global search" /><kbd>⌘ K</kbd></label>
+              {searchOpen && globalSearch.trim() && <div className="top-popover search-results" role="listbox">
+                {globalSourceMatches.map((source) => <button key={`source-${source.id}`} role="option" onClick={() => { setSelected(source); setTab("Data sources"); setSearchOpen(false); globalSearchRef.current?.blur(); }}><small>SOURCE</small><span>{source.municipality}</span><b>{source.title}</b></button>)}
+                {globalPermitMatches.map((permit) => <button key={`permit-${permit.sourceId}-${permit.sourceRecordId}`} role="option" onClick={() => { setPermitSearch(permit.permitNumber || permit.municipalityId); setTab("Permit explorer"); setSearchOpen(false); globalSearchRef.current?.blur(); }}><small>PERMIT</small><span>{permit.municipalityId}</span><b>{permit.permitNumber || permit.sourceRecordId}</b></button>)}
+                {!globalSourceMatches.length && !globalPermitMatches.length && <p>No matching loaded sources or permits.</p>}
+              </div>}
+            </div>
+            <span className={`system-state ${operationalUnavailable ? "offline" : ""}`} title={operational ? `Latest database snapshot ${date(operational.observedAt)}` : "Operational API status"}><i />{operational ? "API AVAILABLE" : operationalUnavailable ? "API UNAVAILABLE" : "CHECKING"}</span>
+            <button className="icon-control notification-button" aria-label={`Notifications, ${notifications.length} open`} onClick={() => setNotificationsOpen((open) => !open)}>♧{notifications.length > 0 && <i>{notifications.length}</i>}</button>
+            <button className="icon-control" aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{theme === "dark" ? "☼" : "☾"}</button>
+            <span className={`system-state ${operationalUnavailable ? "offline" : ""}`} title={operational ? `Latest database snapshot ${date(operational.observedAt)}` : "Operational API status"}><i />{operational ? "API AVAILABLE" : operationalUnavailable ? "API UNAVAILABLE" : "CHECKING"}</span>
+            {notificationsOpen && <div className="top-popover notifications-popover"><div className="popover-heading"><b>Open incidents</b><button onClick={() => setNotificationsOpen(false)}>×</button></div>{notifications.length ? notifications.slice(0, 5).map((item) => <button key={item.id} onClick={() => { setTab("Incidents"); setNotificationsOpen(false); setToolbarOpen(false); }}><small className={`severity-tag ${item.severity}`}>{item.severity}</small><span>{item.title}</span><small>{item.municipality || item.sourceId || "System"}</small></button>) : <p>No open incidents were returned.</p>}<button className="popover-link" onClick={() => { setTab("Incidents"); setNotificationsOpen(false); setToolbarOpen(false); }}>View incident workspace →</button></div>}
+              </div>}
+            </div>
+            <span className="mode" title={`Signed in as ${auth.username}`}><i /> AUTHENTICATED · {auth.role.replaceAll("_", " ").toUpperCase()}</span>
             <button className="secondary" onClick={signOut}>
               Sign out
             </button>
@@ -1249,7 +1388,7 @@ export default function Home() {
                       </tr>
                     </thead>
                     <tbody>
-                      {runs.items.map((run) => (
+                  {runs.items.filter((run) => dateInRange(run.startedAt, dateRange)).map((run) => (
                         <tr key={run.id}>
                           <td>{run.sourceId}</td>
                           <td>{run.state}</td>
@@ -1339,7 +1478,7 @@ export default function Home() {
                   "VIOLATIONS",
                   "LAST SEEN",
                 ]}
-                rows={(permits?.items || []).map((x) => [
+                rows={(permits?.items || []).filter((x) => dateInRange(x.lastSeenAt, dateRange)).map((x) => [
                   x.sourceId,
                   x.municipalityId,
                   x.permitNumber || "Unassigned",
@@ -1452,6 +1591,15 @@ export default function Home() {
           {tab === "Geographic coverage" && <GeographicCoverage />}
           {tab === "Incidents" && <IncidentView canReview={canReview} />}
           {tab === "Reports" && <ReportsView />}
+          {tab === "Configuration" && <ConfigurationWorkspace
+            dateRange={dateRange}
+            setDateRange={setDateRange}
+            environment={environment}
+            setEnvironment={(value) => { setEnvironment(value); if (value === "sandbox") setTab("Reliability Lab"); }}
+            theme={theme}
+            setTheme={setTheme}
+          />}
+          {tab === "Reliability Lab" && <ReliabilityLab />}
           <footer className="footer-note">
             <span>⛨</span> Source metadata is attributable <i /> Counts are
             provider-reported <i /> Observations stored in this browser{" "}
@@ -1465,6 +1613,15 @@ export default function Home() {
           </footer>
         </div>
       </section>
+      {paletteOpen && <div className="palette-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPaletteOpen(false); }}>
+        <section className="command-palette" role="dialog" aria-modal="true" aria-label="Command palette">
+          <label>⌕ <input autoFocus value={paletteQuery} onChange={(event) => setPaletteQuery(event.target.value)} placeholder="Jump to a workspace…" aria-label="Filter commands" /></label>
+          <div className="palette-list">{nav.filter((item) => item.label.toLowerCase().includes(paletteQuery.toLowerCase())).map((item) => <button key={item.label} onClick={() => { setTab(item.label); if (item.label === "Reliability Lab") setEnvironment("sandbox"); setPaletteOpen(false); }}><span>{item.icon}</span>{item.label}<kbd>↵</kbd></button>)}
+            {[{ label: "Overview", icon: "◉" }, { label: "Toggle color theme", icon: "◐" }].filter((item) => item.label.toLowerCase().includes(paletteQuery.toLowerCase())).map((item) => <button key={item.label} onClick={() => { if (item.label === "Overview") setTab("Overview"); else setTheme(theme === "dark" ? "light" : "dark"); setPaletteOpen(false); }}><span>{item.icon}</span>{item.label}<kbd>↵</kbd></button>)}
+          </div>
+          <div className="palette-hint"><kbd>Tab</kbd> move <kbd>↵</kbd> open <kbd>Esc</kbd> close</div>
+        </section>
+      </div>}
       {selected && (
         <div className="drawer-backdrop" onClick={() => setSelected(null)}>
           <aside className="drawer" onClick={(e) => e.stopPropagation()}>
@@ -1795,6 +1952,66 @@ export default function Home() {
     </main>
   );
 }
+function ConfigurationWorkspace({
+  dateRange, setDateRange, environment, setEnvironment, theme, setTheme,
+}: {
+  dateRange: (typeof dateRanges)[number];
+  setDateRange: (value: (typeof dateRanges)[number]) => void;
+  environment: "connected" | "sandbox";
+  setEnvironment: (value: "connected" | "sandbox") => void;
+  theme: "dark" | "light";
+  setTheme: (value: "dark" | "light") => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  async function copyView() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch { setCopied(false); }
+  }
+  return <section className="settings-workspace">
+    <div className="panel-heading"><div><div className="section-kicker">WORKSPACE PREFERENCES</div><h2>Configuration</h2><p>Set the context and appearance for this browser workspace.</p></div><span className="subtle-pill">SAVED IN THIS BROWSER</span></div>
+    <div className="settings-grid">
+      <article className="settings-card"><div className="section-kicker">DATA CONTEXT</div><h3>Environment</h3><p>Choose between the connected deployment and the isolated, local-only reliability sandbox.</p><label>Workspace context<select value={environment} onChange={(event) => setEnvironment(event.target.value as "connected" | "sandbox")}><option value="connected">Connected workspace</option><option value="sandbox">Isolated reliability sandbox</option></select></label><div className="settings-note">The connected workspace uses the deployment’s configured API. The sandbox runs scenarios in this page and does not send changes to that API.</div></article>
+      <article className="settings-card"><div className="section-kicker">ANALYTICS DEFAULT</div><h3>Date range</h3><p>The selected range filters the loaded run and permit rows and is included in the shareable page URL.</p><label>Default range<select value={dateRange} onChange={(event) => setDateRange(event.target.value as (typeof dateRanges)[number])}>{dateRanges.map((range) => <option key={range}>{range}</option>)}</select></label></article>
+      <article className="settings-card"><div className="section-kicker">DISPLAY</div><h3>Color theme</h3><p>Choose a comfortable contrast theme. Your choice is saved in this browser.</p><div className="theme-options"><button className={theme === "dark" ? "selected" : ""} onClick={() => setTheme("dark")}>◐ Dark</button><button className={theme === "light" ? "selected" : ""} onClick={() => setTheme("light")}>☼ Light</button></div></article>
+      <article className="settings-card"><div className="section-kicker">SHARING</div><h3>Share this view</h3><p>Copy the current workspace, date range and applied source or permit filters as a URL.</p><button className="secondary" onClick={copyView}>↗ {copied ? "Link copied" : "Copy view link"}</button><small className="settings-note">Keyboard shortcut: <kbd>⌘ K</kbd> or <kbd>Ctrl K</kbd> opens workspace search.</small></article>
+    </div>
+  </section>;
+}
+
+const faultScenarios = [
+  { id: "unavailable", title: "Source unavailable", description: "Simulate a connector timeout and check the expected alert path." },
+  { id: "latency", title: "Elevated latency", description: "Simulate delayed responses and observe the degraded-state workflow." },
+  { id: "schema", title: "Schema drift", description: "Simulate a removed required field and review the approval path." },
+  { id: "quality", title: "Quality regression", description: "Simulate a rise in validation failures and inspect triage steps." },
+];
+function ReliabilityLab() {
+  const [selectedFaults, setSelectedFaults] = useState<string[]>([]);
+  const [activeFaults, setActiveFaults] = useState<string[]>([]);
+  const [severity, setSeverity] = useState("warning");
+  const [lastAction, setLastAction] = useState("No scenario has been run in this browser session.");
+  function inject() {
+    if (!selectedFaults.length) return;
+    setActiveFaults(selectedFaults);
+    setLastAction(`Injected ${selectedFaults.length} local scenario${selectedFaults.length === 1 ? "" : "s"} at ${new Date().toLocaleTimeString()}.`);
+  }
+  function recover() {
+    setActiveFaults([]);
+    setSelectedFaults([]);
+    setLastAction(`Sandbox reset at ${new Date().toLocaleTimeString()}.`);
+  }
+  return <section className="lab-workspace">
+    <div className="lab-banner"><span>⚗</span><div><b>Isolated reliability sandbox</b><p>Scenarios change only this browser workspace. They do not contact sources, alter stored data, or create real incidents.</p></div><strong>LOCAL SIMULATION</strong></div>
+    <div className="panel-heading"><div><div className="section-kicker">FAULT INJECTION AND RELIABILITY</div><h2>Exercise failure and recovery paths</h2><p>Select scenarios, inject them into the local simulator, then reset to verify recovery.</p></div><span className="subtle-pill">{activeFaults.length ? `${activeFaults.length} ACTIVE SCENARIOS` : "ALL SYSTEMS NOMINAL"}</span></div>
+    <div className="lab-controls"><label>Simulated incident severity<select value={severity} onChange={(event) => setSeverity(event.target.value)}><option>info</option><option>warning</option><option>error</option><option>critical</option></select></label><span className={`severity-tag ${activeFaults.length ? severity : "healthy"}`}>{activeFaults.length ? severity.toUpperCase() : "NOMINAL"}</span></div>
+    <div className="fault-grid">{faultScenarios.map((fault) => { const selected = selectedFaults.includes(fault.id); const active = activeFaults.includes(fault.id); return <label className={`fault-card ${active ? "fault-active" : ""}`} key={fault.id}><input type="checkbox" checked={selected} onChange={() => setSelectedFaults((current) => selected ? current.filter((id) => id !== fault.id) : [...current, fault.id])} /><span className="fault-state">{active ? "INJECTED" : selected ? "SELECTED" : "READY"}</span><b>{fault.title}</b><p>{fault.description}</p><small>{active ? `Expected response: ${severity} incident and operator review` : "No real service will be changed"}</small></label>; })}</div>
+    <div className="lab-actions"><button className="primary" disabled={!selectedFaults.length} onClick={inject}>⚡ Inject selected scenarios</button><button className="secondary" disabled={!activeFaults.length && !selectedFaults.length} onClick={recover}>Reset sandbox</button><span>{lastAction}</span></div>
+    <section className="lab-timeline"><div className="section-kicker">SANDBOX EVENT LOG</div>{activeFaults.length ? activeFaults.map((id) => <div className="lab-event" key={id}><i className={severity} /><span><b>{faultScenarios.find((fault) => fault.id === id)?.title}</b><small>Simulated {severity} condition · expected alert and triage workflow</small></span><em>ACTIVE</em></div>) : <p>Choose one or more failure modes to populate the local event log. Reset clears all simulated conditions.</p>}</section>
+  </section>;
+}
+
 function LoginPanel({
   error,
   onLogin,
