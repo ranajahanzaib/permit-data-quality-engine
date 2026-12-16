@@ -30,7 +30,7 @@ make storage STORAGE_ACTION=retain SOURCE_ID=example STORAGE_APPLY=true
 
 A policy of zero days disables future retention for that source. Policy changes are audited. Retention uses artifact creation time and deletes eligible raw objects. It keeps artifact keys, hashes, lineage links and deletion timestamps in PostgreSQL. Replays requiring a removed page are refused. A deletion already requested is completed on the next applied retention pass even if the policy has since changed.
 
-Schedule applied reconciliation and retention commands using the deployment's job scheduler after reviewing the policy and permissions. Use bounded runs and monitor errors and pending actions. Deletions require object-store delete access. On versioned stores, deleting the current object may create a delete marker; configure approved noncurrent-version lifecycle rules separately. Backups, canonical records, analytical snapshots and database metadata have separate retention requirements.
+Schedule applied reconciliation and retention commands using the deployment's job scheduler after reviewing the policy and permissions. Use bounded runs and monitor errors and pending actions. Deletions require object-store delete access. Applied retention and reconciliation remove managed object versions and delete markers. Backups, canonical records, analytical snapshots and database metadata have separate retention requirements. See [privacy controls](privacy.md).
 
 The SQL checks can be run against a migrated local database with `make test-storage-sql`.
 

@@ -6,9 +6,9 @@ DATASETS = {
         "schema": {"source_id":"str","source_record_id":"str","version_id":"int","observed_at":"time","content_fingerprint":"str",
                    "mapping_version":"str","contract_version":"str","fields_json":"str","run_id":"str"},
         "order": ["source_id","source_record_id","observed_at","version_id"],
-        "sql": """SELECT source_id,source_record_id,id AS version_id,observed_at,content_fingerprint,
-                 mapping_version,contract_version,fields::text AS fields_json,run_id::text
-                 FROM canonical_permit_versions ORDER BY source_id,source_record_id,observed_at,id""",
+        "sql": """SELECT v.source_id,p.source_record_id,v.id AS version_id,v.observed_at,v.content_fingerprint,
+                 v.mapping_version,v.contract_version,privacy_redact_json(v.fields)::text AS fields_json,v.run_id::text
+                 FROM canonical_permit_versions v JOIN public_permits p ON (p.source_id,p.internal_record_id)=(v.source_id,v.source_record_id) ORDER BY v.source_id,p.source_record_id,observed_at,v.id""",
     },
     "quality_violations": {
         "schema": {"source_id":"str","source_record_id":"str","observed_at":"time","rule_id":"str","rule_version":"str",
@@ -17,7 +17,7 @@ DATASETS = {
         "sql": """SELECT p.source_id,p.source_record_id,p.last_seen_at AS observed_at,
                  v->>'rule_id' AS rule_id,v->>'rule_version' AS rule_version,v->>'severity' AS severity,
                  v->>'field' AS field,v->>'resolution_status' AS resolution_status
-                 FROM canonical_permits p CROSS JOIN LATERAL jsonb_array_elements(p.violations) v
+                 FROM public_permits p CROSS JOIN LATERAL jsonb_array_elements(p.violations) v
                  ORDER BY p.source_id,p.source_record_id,p.last_seen_at,v->>'rule_id'""",
     },
     "source_health_history": {

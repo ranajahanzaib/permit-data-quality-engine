@@ -10,6 +10,46 @@ from harness import CHICAGO, Fixture, ROOT, stop
 
 
 class PipelineIntegration(unittest.TestCase):
+    def test_privacy_redaction_retention_and_source_erasure(self):
+        from permitsignal_analytics.privacy import purge
+
+        with Fixture() as fixture:
+            fixture.ingest(CHICAGO)
+            fixture.ingest("seattle-building-permits")
+            output = fixture.tmp / "snapshots"
+            snapshot = publish(fixture.dsn, output)
+            fixture.execute("UPDATE privacy_policy SET redacted_fields=ARRAY['permit_number','source_record_id'] WHERE singleton")
+            revision = fixture.query("SELECT revision FROM privacy_policy")[0][0]
+            self.assertEqual(fixture.query("SELECT count(*) FROM public_permit_search WHERE search_text LIKE '%p-1%'")[0][0], 0)
+            rows = fixture.query("SELECT source_record_id,permit_number,record FROM public_permits WHERE source_id=%s", (CHICAGO,))
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all(row[0].startswith("redacted-") and row[1] is None and
+                                row[2]["source_record_id"] == row[0] and
+                                "permit_number" not in row[2]["fields"] for row in rows))
+            with self.assertRaises(FileNotFoundError):
+                query(output, "canonical_permits", snapshot.name, None, 10, 0, revision)
+            self.assertEqual(purge(fixture.dsn, output), [snapshot.name])
+            purge(fixture.dsn, output, apply=True)
+            self.assertFalse(snapshot.exists())
+
+            def maintenance(action, source, *args):
+                return json.loads(fixture.command("privacy", "--action", action, "--source", source, *args).stdout)
+
+            maintenance("policy", CHICAGO, "--days", "30", "--apply")
+            fixture.execute("UPDATE canonical_permits SET last_seen_at=now()-interval '31 days' WHERE source_id=%s AND source_record_id='1'", (CHICAGO,))
+            self.assertEqual(maintenance("prune", CHICAGO)["records"], 1)
+            self.assertEqual(fixture.query("SELECT count(*) FROM canonical_permit_versions WHERE source_id=%s AND source_record_id='1'", (CHICAGO,))[0][0], 1)
+            self.assertEqual(maintenance("prune", CHICAGO, "--apply")["records"], 1)
+            self.assertEqual(fixture.query("SELECT count(*) FROM canonical_permit_versions WHERE source_id=%s AND source_record_id='1'", (CHICAGO,))[0][0], 0)
+            self.assertEqual(maintenance("erase", CHICAGO)["records"], 1)
+            maintenance("erase", CHICAGO, "--apply")
+            self.assertEqual(fixture.query("SELECT count(*) FROM canonical_permits WHERE source_id=%s", (CHICAGO,))[0][0], 0)
+            self.assertEqual(fixture.query("SELECT count(*) FROM raw_artifacts WHERE source_id=%s AND deleted_at IS NULL", (CHICAGO,))[0][0], 0)
+            self.assertIsNotNone(fixture.query("SELECT completed_at FROM privacy_source_deletions WHERE source_id=%s", (CHICAGO,))[0][0])
+            self.assertNotEqual(fixture.ingest(CHICAGO, check=False).returncode, 0)
+            self.assertEqual(fixture.query("SELECT count(*) FROM canonical_permits WHERE source_id='seattle-building-permits'")[0][0], 1)
+            maintenance("erase", CHICAGO, "--apply")
+
     def test_ingestion_history_recovery_replay_and_publication(self):
         with Fixture() as fixture:
             first = fixture.ingest()

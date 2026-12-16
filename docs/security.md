@@ -27,3 +27,5 @@ The browser source check retrieves metadata and aggregate counts. Record-level i
 Duplicate candidate discovery uses persisted canonical permit numbers or parcel identifiers with corroborating fields. Candidate evidence and human decisions are audited; the workflow never merges records. This deterministic blocking pass is a review aid, not a calibrated probabilistic match service.
 
 Analytics snapshots contain canonical normalized fields and confidence/quality data. Local snapshot directories are ignored by Git; control their filesystem access and deletion in accordance with the source terms and organizational policy.
+
+Field redaction, record retention, and source erasure procedures are documented in [privacy controls](privacy.md).

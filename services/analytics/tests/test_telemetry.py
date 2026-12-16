@@ -10,12 +10,13 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from permitsignal_analytics.query_service import Handler
 
 
-def test_http_trace_context_and_metrics(tmp_path):
+def test_http_trace_context_and_metrics(tmp_path, monkeypatch):
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     # Use the handler's tracer with an isolated provider.
     import permitsignal_analytics.query_service as service
+    monkeypatch.setattr(service, "current_privacy_revision", lambda: 1)
     original = service.tracer
     service.tracer = provider.get_tracer("test")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

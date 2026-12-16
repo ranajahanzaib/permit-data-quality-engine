@@ -48,7 +48,7 @@ Local Compose startup, migrations, bounded Chicago ingestion and replay, API-que
 
 ## Scope and limitations
 
-Municipal boundary checks are unavailable because reviewed boundary datasets are not configured. No source-specific incremental cursor has been verified. Field-level redaction, deployment to Cloudflare R2, an offline demonstration dataset, source editing through the web workbench, and several workspace workflows are outside the current implementation. The interface does not merge duplicate records. Confidence is a versioned data-quality score, not a calibrated probability. Record and source score history and explicit rescoring are documented in the [confidence methodology](docs/confidence-methodology.md). Incident policies and notification delivery are documented in [incident alerting](docs/incident-alerting.md). See [architecture](docs/architecture.md), [source terms and data handling](docs/data-sources.md), [geographic coverage](docs/geographic-coverage.md), and [security status](docs/security.md).
+Municipal boundary checks are unavailable because reviewed boundary datasets are not configured. No source-specific incremental cursor has been verified. Deployment to Cloudflare R2, an offline demonstration dataset, source editing through the web workbench, and several workspace workflows are outside the current implementation. The interface does not merge duplicate records. Confidence is a versioned data-quality score, not a calibrated probability. Record and source score history and explicit rescoring are documented in the [confidence methodology](docs/confidence-methodology.md). Incident policies and notification delivery are documented in [incident alerting](docs/incident-alerting.md). See [architecture](docs/architecture.md), [source terms and data handling](docs/data-sources.md), [geographic coverage](docs/geographic-coverage.md), and [security status](docs/security.md).
 
 ## Run locally
 
@@ -102,7 +102,7 @@ The backfill key is stable across retries; an omitted key is deterministically d
 
 ## Source attribution and data use
 
-Source links and known terms are listed in [`configs/sources/registry.json`](configs/sources/registry.json) and [docs/data-sources.md](docs/data-sources.md). No municipal record extracts are included in this repository. Explicit ingestion stores original source pages locally; those pages may contain personal information. Review each publisher's terms and applicable privacy obligations before ingestion, retention, display, or redistribution.
+Field redaction and retention workflows are documented in [privacy controls](docs/privacy.md). Source links and known terms are listed in [`configs/sources/registry.json`](configs/sources/registry.json) and [docs/data-sources.md](docs/data-sources.md). No municipal record extracts are included in this repository. Explicit ingestion stores original source pages locally; those pages may contain personal information. Review each publisher's terms and applicable privacy obligations before ingestion, retention, display, or redistribution.
 
 ## License & Custom Work
 

@@ -219,6 +219,8 @@ func main() {
 	mux.HandleFunc("GET /readyz", s.health)
 	mux.HandleFunc("GET /metrics", metrics)
 	mux.HandleFunc("GET /v1/overview", s.overview)
+	mux.HandleFunc("GET /v1/privacy/policy", s.getPrivacyPolicy)
+	mux.HandleFunc("PUT /v1/privacy/policy", s.putPrivacyPolicy)
 	mux.HandleFunc("GET /v1/events", s.events)
 	mux.HandleFunc("GET /v1/sources", s.listSources)
 	mux.HandleFunc("POST /v1/sources", s.createSource)
@@ -531,7 +533,7 @@ func (s *server) putSchedule(w http.ResponseWriter, r *http.Request) {
 	var schedule sourceSchedule
 	err = tx.QueryRow(ctx, `INSERT INTO source_schedules(source_id,enabled,interval_seconds,max_pages,page_size,next_run_at,updated_at) VALUES($1,$2,$3,$4,$5,now()+($3::int * interval '1 second'),now()) ON CONFLICT(source_id) DO UPDATE SET enabled=excluded.enabled,interval_seconds=excluded.interval_seconds,max_pages=excluded.max_pages,page_size=excluded.page_size,next_run_at=now()+(excluded.interval_seconds * interval '1 second'),updated_at=now() RETURNING source_id,true,enabled,interval_seconds,max_pages,page_size,next_run_at,last_job_id,updated_at`, sourceID, request.Enabled, request.IntervalSeconds, request.MaxPages, request.PageSize).Scan(&schedule.SourceID, &schedule.Configured, &schedule.Enabled, &schedule.IntervalSeconds, &schedule.MaxPages, &schedule.PageSize, &schedule.NextRunAt, &schedule.LastJobID, &schedule.UpdatedAt)
 	if err != nil {
-		log.Printf("schedule upsert failed for source %s: %v", sourceID, err)
+		log.Print("schedule upsert failed")
 		writeError(w, 503, "schedule update unavailable")
 		return
 	}
@@ -541,7 +543,7 @@ func (s *server) putSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = tx.Commit(ctx); err != nil {
-		log.Printf("schedule transaction commit failed for source %s: %v", sourceID, err)
+		log.Print("schedule transaction commit failed")
 		writeError(w, 503, "schedule update unavailable")
 		return
 	}
@@ -948,7 +950,7 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var v overview
 	v.ObservedAt = time.Now().UTC()
-	err := s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM canonical_permits), (SELECT count(*) FROM ingestion_runs), (SELECT count(*) FROM ingestion_runs WHERE state='succeeded'), (SELECT count(*) FROM ingestion_runs WHERE state='partial'), (SELECT count(*) FROM ingestion_runs WHERE state='failed'), (SELECT avg((confidence->>'score')::double precision) FROM canonical_permits), (SELECT max(started_at) FROM ingestion_runs)`).Scan(&v.SourceCount, &v.CanonicalRecordCount, &v.RunCount, &v.SucceededRunCount, &v.PartialRunCount, &v.FailedRunCount, &v.AverageConfidence, &v.LatestRunAt)
+	err := s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM public_permits), (SELECT count(*) FROM ingestion_runs), (SELECT count(*) FROM ingestion_runs WHERE state='succeeded'), (SELECT count(*) FROM ingestion_runs WHERE state='partial'), (SELECT count(*) FROM ingestion_runs WHERE state='failed'), (SELECT avg((confidence->>'score')::double precision) FROM public_permits), (SELECT max(started_at) FROM ingestion_runs)`).Scan(&v.SourceCount, &v.CanonicalRecordCount, &v.RunCount, &v.SucceededRunCount, &v.PartialRunCount, &v.FailedRunCount, &v.AverageConfidence, &v.LatestRunAt)
 	if err != nil {
 		writeError(w, 503, "operational summary unavailable")
 		return
@@ -1028,7 +1030,7 @@ func (s *server) permits(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	query := `SELECT source_id,municipality_id,permit_number,NULLIF(confidence->>'score','')::double precision,jsonb_array_length(violations),last_seen_at,source_record_id FROM canonical_permits`
+	query := `SELECT source_id,municipality_id,permit_number,NULLIF(confidence->>'score','')::double precision,jsonb_array_length(violations),last_seen_at,source_record_id FROM public_permits`
 	args := []any{}
 	search, err := parseSearch(r.URL.Query().Get("q"))
 	if err != nil {
@@ -1037,7 +1039,7 @@ func (s *server) permits(w http.ResponseWriter, r *http.Request) {
 	}
 	if search != "" {
 		args = append(args, "%"+strings.ToLower(search)+"%")
-		query += ` WHERE (lower(source_id) LIKE $1 OR lower(municipality_id) LIKE $1 OR lower(coalesce(permit_number,'')) LIKE $1)`
+		query += ` WHERE (source_id,source_record_id) IN (SELECT source_id,source_record_id FROM public_permit_search WHERE search_text LIKE $1)`
 	}
 	if cursor != nil {
 		separator := ` WHERE `
@@ -1111,11 +1113,11 @@ func (s *server) exportPermitsCSV(w http.ResponseWriter, r *http.Request) {
 	filter := ""
 	args := []any{}
 	if search != "" {
-		filter = ` WHERE (lower(source_id) LIKE $1 OR lower(municipality_id) LIKE $1 OR lower(coalesce(permit_number,'')) LIKE $1)`
+		filter = ` WHERE (source_id,source_record_id) IN (SELECT source_id,source_record_id FROM public_permit_search WHERE search_text LIKE $1)`
 		args = append(args, "%"+strings.ToLower(search)+"%")
 	}
 	var total int64
-	if err = tx.QueryRow(ctx, `SELECT count(*) FROM canonical_permits`+filter, args...).Scan(&total); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM public_permits`+filter, args...).Scan(&total); err != nil {
 		writeError(w, 503, "permit export unavailable")
 		return
 	}
@@ -1130,7 +1132,7 @@ func (s *server) exportPermitsCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	csvWriter.Flush()
 	if err = csvWriter.Error(); err != nil {
-		log.Printf("permit CSV export header write failed: %v", err)
+		log.Print("permit CSV export header write failed")
 		return
 	}
 	flusher, _ := w.(http.Flusher)
@@ -1149,10 +1151,10 @@ func (s *server) exportPermitsCSV(w http.ResponseWriter, r *http.Request) {
 			pageArgs = append(pageArgs, lastSourceID, lastRecordID)
 		}
 		pageArgs = append(pageArgs, 500)
-		query := `SELECT source_id,source_record_id,municipality_id,permit_number,NULLIF(confidence->>'score','')::double precision,jsonb_array_length(violations),last_seen_at FROM canonical_permits` + pageFilter + fmt.Sprintf(` ORDER BY source_id,source_record_id LIMIT $%d`, len(pageArgs))
+		query := `SELECT source_id,source_record_id,municipality_id,permit_number,NULLIF(confidence->>'score','')::double precision,jsonb_array_length(violations),last_seen_at FROM public_permits` + pageFilter + fmt.Sprintf(` ORDER BY source_id,source_record_id LIMIT $%d`, len(pageArgs))
 		rows, queryErr := tx.Query(ctx, query, pageArgs...)
 		if queryErr != nil {
-			log.Printf("permit CSV export query failed after %d rows: %v", written, queryErr)
+			log.Printf("permit CSV export query failed after %d rows", written)
 			return
 		}
 		for rows.Next() {
@@ -1163,7 +1165,7 @@ func (s *server) exportPermitsCSV(w http.ResponseWriter, r *http.Request) {
 			var lastSeen time.Time
 			if err = rows.Scan(&sourceID, &recordID, &municipalityID, &permitNumber, &confidence, &violationCount, &lastSeen); err != nil {
 				rows.Close()
-				log.Printf("permit CSV export scan failed after %d rows: %v", written, err)
+				log.Printf("permit CSV export scan failed after %d rows", written)
 				return
 			}
 			confidenceValue, permitValue := "", ""
@@ -1179,7 +1181,7 @@ func (s *server) exportPermitsCSV(w http.ResponseWriter, r *http.Request) {
 			}
 			if err = csvWriter.Write(record); err != nil {
 				rows.Close()
-				log.Printf("permit CSV export write failed after %d rows: %v", written, err)
+				log.Printf("permit CSV export write failed after %d rows", written)
 				return
 			}
 			lastSourceID, lastRecordID = sourceID, recordID
@@ -1189,12 +1191,12 @@ func (s *server) exportPermitsCSV(w http.ResponseWriter, r *http.Request) {
 		rowsErr := rows.Err()
 		rows.Close()
 		if rowsErr != nil || pageWritten == 0 && written < total {
-			log.Printf("permit CSV export stopped after %d of %d rows: %v", written, total, rowsErr)
+			log.Printf("permit CSV export stopped after %d of %d rows", written, total)
 			return
 		}
 		csvWriter.Flush()
 		if err = csvWriter.Error(); err != nil {
-			log.Printf("permit CSV export flush failed after %d rows: %v", written, err)
+			log.Printf("permit CSV export flush failed after %d rows", written)
 			return
 		}
 		if flusher != nil {
@@ -1230,7 +1232,7 @@ func (s *server) recordLineage(w http.ResponseWriter, r *http.Request) {
 	 CASE WHEN a.id IS NULL THEN NULL ELSE jsonb_build_object('id',a.id,'runId',a.run_id,'sourceId',a.source_id,'objectKey',a.object_key,'sha256',a.sha256,'byteLength',a.byte_length,'pageNumber',a.page_number,'createdAt',a.created_at,'deletionRequestedAt',a.deletion_requested_at,'deletedAt',a.deleted_at) END,
 	 jsonb_build_object('id',pr.id,'sourceId',pr.source_id,'mode',pr.mode,'state',pr.state,'startedAt',pr.started_at,'finishedAt',pr.finished_at,'replayOfRunId',pr.replay_of_run_id),
 	 CASE WHEN ar.id IS NULL THEN NULL ELSE jsonb_build_object('id',ar.id,'sourceId',ar.source_id,'mode',ar.mode,'state',ar.state,'startedAt',ar.started_at,'finishedAt',ar.finished_at,'replayOfRunId',ar.replay_of_run_id) END
-	 FROM canonical_permits p
+	 FROM public_permits p
 	 LEFT JOIN raw_artifacts a ON a.id=p.raw_artifact_id
 	 JOIN ingestion_runs pr ON pr.id=p.last_run_id
 	 LEFT JOIN ingestion_runs ar ON ar.id=a.run_id
@@ -1240,7 +1242,7 @@ func (s *server) recordLineage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("record lineage query failed: %v", err)
+		log.Print("record lineage query failed")
 		writeError(w, 503, "record lineage unavailable")
 		return
 	}
@@ -1257,7 +1259,7 @@ func (s *server) recordLineage(w http.ResponseWriter, r *http.Request) {
 func (s *server) qualitySummary(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	rows, err := s.db.Query(ctx, `SELECT v->>'severity',count(*) FROM canonical_permits p CROSS JOIN LATERAL jsonb_array_elements(p.violations) AS v GROUP BY 1 ORDER BY 1`)
+	rows, err := s.db.Query(ctx, `SELECT v->>'severity',count(*) FROM public_permits p CROSS JOIN LATERAL jsonb_array_elements(p.violations) AS v GROUP BY 1 ORDER BY 1`)
 	if err != nil {
 		writeError(w, 503, "quality summary unavailable")
 		return
@@ -1293,7 +1295,7 @@ func (s *server) qualityReport(w http.ResponseWriter, r *http.Request) {
 	 count(*) FILTER (WHERE confidence->>'score' IS NULL),
 	 count(*) FILTER (WHERE NULLIF(confidence->>'score','')::double precision<50),
 	 avg(NULLIF(confidence->>'score','')::double precision),max(last_seen_at)
-	 FROM canonical_permits GROUP BY source_id,municipality_id ORDER BY municipality_id,source_id`)
+	 FROM public_permits GROUP BY source_id,municipality_id ORDER BY municipality_id,source_id`)
 	if err != nil {
 		writeError(w, 503, "quality report unavailable")
 		return
@@ -1315,7 +1317,7 @@ func (s *server) qualityReport(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	violations := map[string]int64{}
-	severityRows, err := tx.Query(ctx, `SELECT v->>'severity',count(*) FROM canonical_permits p CROSS JOIN LATERAL jsonb_array_elements(p.violations) AS v GROUP BY 1 ORDER BY 1`)
+	severityRows, err := tx.Query(ctx, `SELECT v->>'severity',count(*) FROM public_permits p CROSS JOIN LATERAL jsonb_array_elements(p.violations) AS v GROUP BY 1 ORDER BY 1`)
 	if err != nil {
 		writeError(w, 503, "quality report unavailable")
 		return
@@ -1403,10 +1405,10 @@ func (s *server) duplicateReviews(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	rows, err := s.db.Query(ctx, `SELECT d.id,d.status,d.score,d.algorithm_version,d.evidence,d.notes,d.reviewed_by,d.reviewed_at,d.first_observed_at,d.last_observed_at,
-	 d.left_source_id,d.left_record_id,l.municipality_id,COALESCE(l.permit_number,l.record #>> '{fields,permit_number}'),l.record #>> '{fields,permit_category}',l.record #>> '{fields,issuance_date}',
-	 d.right_source_id,d.right_record_id,rr.municipality_id,COALESCE(rr.permit_number,rr.record #>> '{fields,permit_number}'),rr.record #>> '{fields,permit_category}',rr.record #>> '{fields,issuance_date}'
-	 FROM duplicate_reviews d JOIN canonical_permits l ON (l.source_id,l.source_record_id)=(d.left_source_id,d.left_record_id)
-	 JOIN canonical_permits rr ON (rr.source_id,rr.source_record_id)=(d.right_source_id,d.right_record_id)
+	 d.left_source_id,l.source_record_id,l.municipality_id,COALESCE(l.permit_number,l.record #>> '{fields,permit_number}'),l.record #>> '{fields,permit_category}',l.record #>> '{fields,issuance_date}',
+	 d.right_source_id,rr.source_record_id,rr.municipality_id,COALESCE(rr.permit_number,rr.record #>> '{fields,permit_number}'),rr.record #>> '{fields,permit_category}',rr.record #>> '{fields,issuance_date}'
+	 FROM duplicate_reviews d JOIN public_permits l ON (l.source_id,l.internal_record_id)=(d.left_source_id,d.left_record_id)
+	 JOIN public_permits rr ON (rr.source_id,rr.internal_record_id)=(d.right_source_id,d.right_record_id)
 	 WHERE ($1='all' OR d.status=$1) ORDER BY CASE WHEN d.status='pending' THEN 0 ELSE 1 END,d.score DESC,d.last_observed_at DESC,d.id DESC LIMIT $2`, status, limit)
 	if err != nil {
 		writeError(w, 503, "duplicate reviews unavailable")
@@ -1521,7 +1523,13 @@ func (s *server) updateDuplicateReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item.Evidence = evidence
-	details, _ := json.Marshal(map[string]any{"status": item.Status, "score": item.Score, "notes": item.Notes})
+	if err = tx.QueryRow(ctx, `SELECT l.source_record_id,r.source_record_id FROM public_permits l, public_permits r
+	  WHERE (l.source_id,l.internal_record_id)=($1,$2) AND (r.source_id,r.internal_record_id)=($3,$4)`,
+		item.LeftSourceID, item.LeftRecordID, item.RightSourceID, item.RightRecordID).Scan(&item.LeftRecordID, &item.RightRecordID); err != nil {
+		writeError(w, 503, "duplicate review unavailable")
+		return
+	}
+	details, _ := json.Marshal(map[string]any{"status": item.Status, "score": item.Score})
 	if _, err = tx.Exec(ctx, `INSERT INTO audit_events(actor,action,target_type,target_id,details) VALUES($1,'duplicates.reviewed','duplicate_review',$2,$3)`, item.ReviewedBy, strconv.FormatInt(id, 10), details); err != nil {
 		writeError(w, 503, "duplicate review audit unavailable")
 		return

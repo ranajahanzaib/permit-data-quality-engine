@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -129,6 +128,13 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 	defer func() {
 		_, _ = sourceConn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended($1,0))`, source.ID)
 	}()
+	var erased bool
+	if err = sourceConn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM privacy_source_deletions WHERE source_id=$1)`, source.ID).Scan(&erased); err != nil {
+		return result, err
+	}
+	if erased {
+		return result, fmt.Errorf("source is subject to a deletion request")
+	}
 	s3, err := minio.New(cfg.S3Endpoint, &minio.Options{Creds: credentials.NewStaticV4(cfg.S3AccessKey, cfg.S3SecretKey, ""), Secure: cfg.S3UseSSL, BucketLookup: minio.BucketLookupPath})
 	if err != nil {
 		return result, err
@@ -449,18 +455,7 @@ func errorClass(err error) any {
 	return "ingestion_error"
 }
 func safeError(err error) any {
-	if err == nil {
-		return nil
-	}
-	text := err.Error()
-	if len(text) > 500 {
-		text = text[:500]
-	}
-	parsed, _ := url.Parse(text)
-	if parsed != nil && parsed.User != nil {
-		parsed.User = nil
-		return parsed.String()
-	}
-	return text
+	return errorClass(err)
 }
+
 func integer(value any) int64 { n, _ := strconv.ParseInt(fmt.Sprint(value), 10, 64); return n }

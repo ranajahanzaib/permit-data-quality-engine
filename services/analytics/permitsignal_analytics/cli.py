@@ -8,6 +8,7 @@ from pathlib import Path
 
 from permitsignal_analytics.telemetry import initialize
 from permitsignal_analytics.publisher import publish
+from permitsignal_analytics.privacy import purge
 from permitsignal_analytics.reports import capture, render, _hash
 
 
@@ -29,6 +30,9 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     export = sub.add_parser("publish", help="publish an immutable Parquet snapshot")
     export.add_argument("--output", type=Path, default=Path("../../data/published"))
+    cleanup = sub.add_parser("purge", help="remove snapshots with obsolete privacy revisions")
+    cleanup.add_argument("--output", type=Path, default=Path("../../data/published"))
+    cleanup.add_argument("--apply", action="store_true")
     reports = sub.add_parser("reports", help="capture and render all quality reports")
     reports.add_argument("--from", dest="start", type=timestamp, required=True)
     reports.add_argument("--to", dest="end", type=timestamp, required=True)
@@ -47,6 +51,9 @@ def main() -> None:
     dsn = os.environ.get("DATABASE_URL")
     if not dsn:
         parser.error("DATABASE_URL is required")
+    if args.command == "purge":
+        print(json.dumps({"applied": args.apply, "snapshots": purge(dsn, args.output.resolve(), args.apply)}))
+        return
     if args.command == "reports":
         try:
             path = render(capture(dsn, args.start, args.end, args.source), args.output.resolve())

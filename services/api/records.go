@@ -27,7 +27,7 @@ func (s *server) runDetail(w http.ResponseWriter, r *http.Request) {
 		SELECT id::text AS id,source_id AS "sourceId",state,mode,replay_of_run_id::text AS "replayOfRunId",
 		started_at AS "startedAt",finished_at AS "finishedAt",pages_fetched AS "pagesFetched",
 		records_fetched AS "recordsFetched",records_processed AS "recordsProcessed",
-		records_quarantined AS "recordsQuarantined",trace_id AS "traceId",error_class AS "errorClass",error_message AS "errorMessage"
+		records_quarantined AS "recordsQuarantined",trace_id AS "traceId",error_class AS "errorClass",NULL::text AS "errorMessage"
 		FROM ingestion_runs WHERE id=$1::uuid
 	) item`, id).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -99,7 +99,7 @@ func (s *server) permitDetail(w http.ResponseWriter, r *http.Request) {
 		'permitNumber',permit_number,'record',record,'violations',violations,'confidence',confidence,
 		'mappingVersion',mapping_version,'contractVersion',contract_version,
 		'firstSeenAt',first_seen_at,'lastSeenAt',last_seen_at,'lastRunId',last_run_id)
-		FROM canonical_permits WHERE source_id=$1 AND source_record_id=$2`,
+		FROM public_permits WHERE source_id=$1 AND source_record_id=$2`,
 		r.PathValue("sourceID"), r.PathValue("recordID")).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, 404, "canonical record not found")
@@ -125,7 +125,7 @@ func (s *server) permitVersions(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	var exists bool
-	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM canonical_permits WHERE source_id=$1 AND source_record_id=$2)`,
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public_permits WHERE source_id=$1 AND source_record_id=$2)`,
 		r.PathValue("sourceID"), r.PathValue("recordID")).Scan(&exists); err != nil {
 		writeError(w, 503, "permit versions unavailable")
 		return
@@ -135,11 +135,11 @@ func (s *server) permitVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.db.Query(ctx, `SELECT to_jsonb(v) FROM (
-		SELECT id,source_id AS "sourceId",source_record_id AS "sourceRecordId",observed_at AS "observedAt",
-		content_fingerprint AS "contentFingerprint",mapping_version AS "mappingVersion",
-		contract_version AS "contractVersion",fields,run_id AS "runId"
-		FROM canonical_permit_versions WHERE source_id=$1 AND source_record_id=$2
-		ORDER BY observed_at DESC,id DESC LIMIT $3
+		SELECT v.id,v.source_id AS "sourceId",p.source_record_id AS "sourceRecordId",observed_at AS "observedAt",
+		v.content_fingerprint AS "contentFingerprint",v.mapping_version AS "mappingVersion",
+		v.contract_version AS "contractVersion",privacy_redact_json(v.fields) AS fields,v.run_id AS "runId"
+		FROM canonical_permit_versions v JOIN public_permits p ON (p.source_id,p.internal_record_id)=(v.source_id,v.source_record_id) WHERE p.source_id=$1 AND p.source_record_id=$2
+		ORDER BY observed_at DESC,v.id DESC LIMIT $3
 	) v`, r.PathValue("sourceID"), r.PathValue("recordID"), limit)
 	if err != nil {
 		writeError(w, 503, "permit versions unavailable")
@@ -166,7 +166,7 @@ func (s *server) permitConfidenceHistory(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	var exists bool
-	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM canonical_permits WHERE source_id=$1 AND source_record_id=$2)`,
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public_permits WHERE source_id=$1 AND source_record_id=$2)`,
 		r.PathValue("sourceID"), r.PathValue("recordID")).Scan(&exists); err != nil {
 		writeError(w, 503, "confidence history unavailable")
 		return

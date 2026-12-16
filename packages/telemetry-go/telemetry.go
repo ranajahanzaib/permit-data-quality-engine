@@ -95,7 +95,6 @@ func TraceID(ctx context.Context) string {
 }
 func End(span trace.Span, err error) {
 	if err != nil {
-		span.RecordError(err)
 		span.SetStatus(codes.Error, "operation failed")
 	}
 	span.End()

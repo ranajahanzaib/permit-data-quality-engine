@@ -30,7 +30,7 @@ type discovery struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ingestion discover|ingest|worker|seed|rescore|storage|alerts [options] [source-id|all]")
+		fmt.Fprintln(os.Stderr, "usage: ingestion discover|ingest|worker|seed|rescore|storage|privacy|alerts [options] [source-id|all]")
 		os.Exit(2)
 	}
 	command := os.Args[1]
@@ -80,6 +80,31 @@ func main() {
 	storageMax := fs.Int("max-objects", 10000, "maximum objects to scan per invocation")
 	storageApply := fs.Bool("apply", false, "apply storage changes")
 	_ = fs.Parse(os.Args[2:])
+	if command == "privacy" {
+		if len(fs.Args()) != 0 {
+			fatal(fmt.Errorf("privacy accepts flags only"))
+		}
+		daysSet := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "days" {
+				daysSet = true
+			}
+		})
+		cfg := pipeline.Config{DatabaseURL: os.Getenv("DATABASE_URL"), S3Endpoint: os.Getenv("S3_ENDPOINT"), S3AccessKey: os.Getenv("S3_ACCESS_KEY"), S3SecretKey: os.Getenv("S3_SECRET_KEY"), S3Bucket: os.Getenv("S3_BUCKET"), S3UseSSL: os.Getenv("S3_USE_SSL") == "true"}
+		if cfg.DatabaseURL == "" {
+			fatal(fmt.Errorf("privacy requires DATABASE_URL"))
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		result, err := pipeline.PrivacyMaintenance(ctx, cfg, pipeline.PrivacyOptions{Action: *storageAction, Source: *storageSource, Days: *storageDays, DaysSet: daysSet, Apply: *storageApply})
+		if encodeErr := json.NewEncoder(os.Stdout).Encode(result); encodeErr != nil {
+			fatal(encodeErr)
+		}
+		if err != nil {
+			fatal(err)
+		}
+		return
+	}
 	if command == "storage" {
 		if len(fs.Args()) != 0 {
 			fatal(fmt.Errorf("storage accepts flags only"))
@@ -235,4 +260,23 @@ func closeTelemetry() {
 	defer cancel()
 	_ = shutdownTelemetry(ctx)
 }
-func fatal(err error) { fmt.Fprintln(os.Stderr, err); closeTelemetry(); os.Exit(1) }
+func fatal(err error) {
+	// Upstream and storage errors can contain URLs, cursors or record values.
+	// Emit only known configuration messages to the process log.
+	message := "operation failed; check configuration and service availability"
+	switch err.Error() {
+	case "privacy requires DATABASE_URL",
+		"privacy requires a source and action policy, prune, or erase",
+		"policy requires explicit days between 0 and 36500",
+		"record retention policy unavailable",
+		"erase requires object storage configuration",
+		"source not found",
+		"source is active; retry after ingestion finishes",
+		"source is subject to a deletion request",
+		"privacy accepts flags only":
+		message = err.Error()
+	}
+	fmt.Fprintln(os.Stderr, message)
+	closeTelemetry()
+	os.Exit(1)
+}
