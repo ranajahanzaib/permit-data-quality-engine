@@ -790,6 +790,7 @@ dependencies = [
 name = "permit-entity-resolution"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "permit-contract",
  "proptest",
  "serde",

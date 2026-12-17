@@ -48,6 +48,7 @@ services:
       PERMITSIGNAL_COOKIE_SECURE: ${PERMITSIGNAL_COOKIE_SECURE:-false}
       PERMITSIGNAL_ALLOWED_ORIGINS: ${PERMITSIGNAL_ALLOWED_ORIGINS:-http://localhost:3017,http://127.0.0.1:3017}
       PERMITSIGNAL_REPORTS_DIR: /reports
+      QUALITY_ENGINE_URL: http://quality-engine:8082
       ANALYTICS_URL: http://analytics-query:8083
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     volumes: ["./data/reports:/reports"]

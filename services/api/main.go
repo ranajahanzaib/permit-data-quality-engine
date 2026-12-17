@@ -252,11 +252,19 @@ func main() {
 	mux.HandleFunc("GET /v1/analytics/snapshots", s.analyticalSnapshots)
 	mux.HandleFunc("GET /v1/analytics/query/{dataset}", s.analyticalQuery)
 	mux.HandleFunc("GET /v1/schemas", s.schemaSnapshots)
+	mux.HandleFunc("GET /v1/schema-reviews", s.schemaReviews)
+	mux.HandleFunc("POST /v1/schema-reviews/{sourceID}/{hash}/approve", s.approveSchema)
+	mux.HandleFunc("GET /v1/quality/distribution-violations", s.distributionViolations)
+	mux.HandleFunc("GET /v1/quality/distribution-policy", s.getDistributionPolicy)
+	mux.HandleFunc("PUT /v1/quality/distribution-policy", s.putDistributionPolicy)
 	mux.HandleFunc("GET /v1/schemas/{sourceID}/diff", s.schemaDiff)
 	mux.HandleFunc("GET /v1/geography", s.geographicCoverage)
 	mux.HandleFunc("GET /v1/duplicates", s.duplicateReviews)
 	mux.HandleFunc("POST /v1/duplicates/discover", s.discoverDuplicates)
 	mux.HandleFunc("PATCH /v1/duplicates/{reviewID}", s.updateDuplicateReview)
+	mux.HandleFunc("POST /v1/duplicates/{reviewID}/merge", s.mergeDuplicate)
+	mux.HandleFunc("GET /v1/merges", s.listMerges)
+	mux.HandleFunc("POST /v1/merges/{mergeID}/reverse", s.reverseMerge)
 	mux.HandleFunc("POST /v1/sources/{sourceID}/sync", s.enqueueSync)
 	mux.HandleFunc("GET /v1/sources/{sourceID}/schedule", s.getSchedule)
 	mux.HandleFunc("PUT /v1/sources/{sourceID}/schedule", s.putSchedule)
@@ -1407,8 +1415,8 @@ func (s *server) duplicateReviews(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(ctx, `SELECT d.id,d.status,d.score,d.algorithm_version,d.evidence,d.notes,d.reviewed_by,d.reviewed_at,d.first_observed_at,d.last_observed_at,
 	 d.left_source_id,l.source_record_id,l.municipality_id,COALESCE(l.permit_number,l.record #>> '{fields,permit_number}'),l.record #>> '{fields,permit_category}',l.record #>> '{fields,issuance_date}',
 	 d.right_source_id,rr.source_record_id,rr.municipality_id,COALESCE(rr.permit_number,rr.record #>> '{fields,permit_number}'),rr.record #>> '{fields,permit_category}',rr.record #>> '{fields,issuance_date}'
-	 FROM duplicate_reviews d JOIN public_permits l ON (l.source_id,l.internal_record_id)=(d.left_source_id,d.left_record_id)
-	 JOIN public_permits rr ON (rr.source_id,rr.internal_record_id)=(d.right_source_id,d.right_record_id)
+	 FROM duplicate_reviews d JOIN privacy_base_permits l ON (l.source_id,l.internal_record_id)=(d.left_source_id,d.left_record_id)
+	 JOIN privacy_base_permits rr ON (rr.source_id,rr.internal_record_id)=(d.right_source_id,d.right_record_id)
 	 WHERE ($1='all' OR d.status=$1) ORDER BY CASE WHEN d.status='pending' THEN 0 ELSE 1 END,d.score DESC,d.last_observed_at DESC,d.id DESC LIMIT $2`, status, limit)
 	if err != nil {
 		writeError(w, 503, "duplicate reviews unavailable")
@@ -1431,51 +1439,6 @@ func (s *server) duplicateReviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "observedAt": time.Now().UTC()})
-}
-
-func (s *server) discoverDuplicates(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		writeError(w, 503, "candidate discovery unavailable")
-		return
-	}
-	defer tx.Rollback(ctx)
-	result, err := tx.Exec(ctx, `WITH records AS (
-	 SELECT source_id,source_record_id,municipality_id,
-	   lower(regexp_replace(coalesce(record #>> '{fields,permit_number}',permit_number,''),'[^[:alnum:]]','','g')) AS permit_key,
-	   lower(regexp_replace(coalesce(record #>> '{fields,parcel_identifier}',''),'[^[:alnum:]]','','g')) AS parcel_key,
-	   record #>> '{fields,issuance_date}' AS issuance_date,
-	   lower(coalesce(record #>> '{fields,permit_category}','')) AS category
-	 FROM canonical_permits
-	), candidates AS (
-	 SELECT a.source_id AS left_source_id,a.source_record_id AS left_record_id,b.source_id AS right_source_id,b.source_record_id AS right_record_id,
-	   CASE WHEN a.permit_key<>'' AND a.permit_key=b.permit_key THEN 100.00 WHEN a.parcel_key<>'' AND a.parcel_key=b.parcel_key AND a.issuance_date IS NOT NULL AND a.issuance_date=b.issuance_date THEN 78.00 ELSE 68.00 END AS score,
-	   jsonb_build_object('permitNumberAgreement',a.permit_key<>'' AND a.permit_key=b.permit_key,'parcelAgreement',a.parcel_key<>'' AND a.parcel_key=b.parcel_key,'issuanceDateAgreement',a.issuance_date IS NOT NULL AND a.issuance_date=b.issuance_date,'categoryAgreement',a.category<>'' AND a.category=b.category,'addressUsedForAutomaticMatching',false) AS evidence
-	 FROM records a JOIN records b ON a.municipality_id=b.municipality_id AND ROW(a.source_id,a.source_record_id)<ROW(b.source_id,b.source_record_id)
-	 WHERE (a.permit_key<>'' AND a.permit_key=b.permit_key)
-	    OR (a.parcel_key<>'' AND a.parcel_key=b.parcel_key AND (a.issuance_date IS NOT NULL AND a.issuance_date=b.issuance_date OR a.category<>'' AND a.category=b.category))
-	)
-	INSERT INTO duplicate_reviews(left_source_id,left_record_id,right_source_id,right_record_id,score,evidence,algorithm_version)
-	SELECT left_source_id,left_record_id,right_source_id,right_record_id,score,evidence,'blocking-v1' FROM candidates
-	ON CONFLICT(left_source_id,left_record_id,right_source_id,right_record_id) DO UPDATE SET score=excluded.score,evidence=excluded.evidence,last_observed_at=now()
-	WHERE duplicate_reviews.status='pending'`)
-	if err != nil {
-		writeError(w, 503, "candidate discovery unavailable")
-		return
-	}
-	actor := principalFromRequest(r).Username
-	details, _ := json.Marshal(map[string]any{"rowsAffected": result.RowsAffected(), "algorithmVersion": "blocking-v1"})
-	if _, err = tx.Exec(ctx, `INSERT INTO audit_events(actor,action,target_type,target_id,details) VALUES($1,'duplicates.discovered','duplicate_review','batch',$2)`, actor, details); err != nil {
-		writeError(w, 503, "candidate discovery audit unavailable")
-		return
-	}
-	if err = tx.Commit(ctx); err != nil {
-		writeError(w, 503, "candidate discovery unavailable")
-		return
-	}
-	writeJSON(w, 200, map[string]any{"candidatesObserved": result.RowsAffected(), "algorithmVersion": "blocking-v1", "observedAt": time.Now().UTC()})
 }
 
 func (s *server) updateDuplicateReview(w http.ResponseWriter, r *http.Request) {
@@ -1511,6 +1474,23 @@ func (s *server) updateDuplicateReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	var lockedID int64
+	if err = tx.QueryRow(ctx, `SELECT id FROM duplicate_reviews WHERE id=$1 FOR UPDATE`, id).Scan(&lockedID); errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, 404, "duplicate review not found")
+		return
+	} else if err != nil {
+		writeError(w, 503, "review unavailable")
+		return
+	}
+	var activeMerge bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM permit_merges WHERE review_id=$1 AND reversed_at IS NULL)`, id).Scan(&activeMerge); err != nil {
+		writeError(w, 503, "review unavailable")
+		return
+	}
+	if activeMerge {
+		writeError(w, 409, "reverse the active merge before changing its review")
+		return
+	}
 	var item duplicateReview
 	var evidence []byte
 	err = tx.QueryRow(ctx, `UPDATE duplicate_reviews SET status=$2,notes=$3,reviewed_by=$4,reviewed_at=now() WHERE id=$1 RETURNING id,status,score,algorithm_version,evidence,notes,reviewed_by,reviewed_at,first_observed_at,last_observed_at,left_source_id,left_record_id,right_source_id,right_record_id`, id, request.Status, strings.TrimSpace(request.Notes), principalFromRequest(r).Username).Scan(&item.ID, &item.Status, &item.Score, &item.AlgorithmVersion, &evidence, &item.Notes, &item.ReviewedBy, &item.ReviewedAt, &item.FirstObservedAt, &item.LastObservedAt, &item.LeftSourceID, &item.LeftRecordID, &item.RightSourceID, &item.RightRecordID)
@@ -1523,7 +1503,7 @@ func (s *server) updateDuplicateReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item.Evidence = evidence
-	if err = tx.QueryRow(ctx, `SELECT l.source_record_id,r.source_record_id FROM public_permits l, public_permits r
+	if err = tx.QueryRow(ctx, `SELECT l.source_record_id,r.source_record_id FROM privacy_base_permits l, privacy_base_permits r
 	  WHERE (l.source_id,l.internal_record_id)=($1,$2) AND (r.source_id,r.internal_record_id)=($3,$4)`,
 		item.LeftSourceID, item.LeftRecordID, item.RightSourceID, item.RightRecordID).Scan(&item.LeftRecordID, &item.RightRecordID); err != nil {
 		writeError(w, 503, "duplicate review unavailable")

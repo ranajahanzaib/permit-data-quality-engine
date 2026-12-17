@@ -10,6 +10,80 @@ from harness import CHICAGO, Fixture, ROOT, stop
 
 
 class PipelineIntegration(unittest.TestCase):
+    def test_resolution_schema_approval_and_distribution_rules(self):
+        from http.cookiejar import CookieJar
+        from urllib.request import HTTPCookieProcessor, Request, build_opener
+        from harness import API, free_port, wait_http
+
+        with Fixture() as fixture:
+            fixture.rows["chicago"][1]["permit_"] = "P-10001"
+            fixture.rows["chicago"][0]["permit_"] = "P-10001"
+            fixture.ingest()
+            subprocess.run(["go", "build", "-o", str(fixture.tmp / "api"), "."], cwd=API, env=fixture.env, check=True)
+            port = free_port()
+            base = f"http://127.0.0.1:{port}"
+            password = "integration-test-password"
+            env = {**fixture.env, "API_BIND": f"127.0.0.1:{port}", "PERMITSIGNAL_ALLOWED_ORIGINS": base,
+                   **{f"PERMITSIGNAL_{role}_PASSWORD": password for role in
+                      ("ADMIN", "DATA_ENGINEER", "QUALITY_REVIEWER", "ANALYST")}}
+            api = subprocess.Popen([str(fixture.tmp / "api")], env=env, stdout=subprocess.DEVNULL)
+            try:
+                wait_http(base + "/healthz", api)
+                opener = build_opener(HTTPCookieProcessor(CookieJar()))
+                def request(path, method="GET", data=None):
+                    payload = json.dumps(data if data is not None else {}).encode() if method != "GET" else None
+                    req = Request(base + path, data=payload, method=method,
+                                  headers={"Content-Type": "application/json", "Origin": base})
+                    with opener.open(req, timeout=30) as response:
+                        return json.load(response)
+                request("/v1/auth/login", "POST", {"username": "admin", "password": password})
+                result = request("/v1/duplicates/discover", "POST")
+                self.assertEqual(result["rowsAffected"], 1)
+                review = request("/v1/duplicates")["items"][0]
+                self.assertEqual(review["algorithmVersion"], "probabilistic-1.0.0")
+                request(f'/v1/duplicates/{review["id"]}', "PATCH", {"status": "confirmed_duplicate"})
+                merge = request(f'/v1/duplicates/{review["id"]}/merge', "POST",
+                                {"winner": "left", "fieldSources": {"issuance_date": "other"}})
+                self.assertEqual(fixture.query("SELECT count(*) FROM public_permits")[0][0], 1)
+                self.assertEqual(fixture.query("SELECT record #>> '{fields,issuance_date}' FROM public_permits")[0][0], "2025-01-02")
+                request(f'/v1/merges/{merge["id"]}/reverse', "POST")
+                self.assertEqual(fixture.query("SELECT count(*) FROM public_permits")[0][0], 2)
+                self.assertIsNotNone(request("/v1/merges")["items"][0]["reversedAt"])
+
+                fixture.drop_permit_column = True
+                self.assertNotEqual(fixture.ingest(check=False).returncode, 0)
+                review = request("/v1/schema-reviews?source=" + CHICAGO)["items"][0]
+                self.assertEqual(review["state"], "pending")
+                approved = request(f'/v1/schema-reviews/{CHICAGO}/{review["schemaHash"]}/approve', "POST", {"approve": True})
+                job = request(f'/v1/runs/{approved["runId"]}/replay', "POST", {"maxPages": 100})
+                worker = subprocess.Popen([str(fixture.tmp / "ingestion"), "worker", "--registry", str(fixture.registry)],
+                                          env=fixture.env, stdout=subprocess.DEVNULL)
+                try:
+                    for _ in range(300):
+                        state = fixture.query("SELECT state FROM ingestion_jobs WHERE id=%s", (job["id"],))[0][0]
+                        if state in ("succeeded", "failed", "cancelled"):
+                            break
+                        time.sleep(0.1)
+                    self.assertEqual(state, "succeeded")
+                finally:
+                    stop(worker)
+                self.assertEqual(request("/v1/schema-reviews?source=" + CHICAGO)["items"][0]["state"], "replayed")
+                self.assertEqual(fixture.query("SELECT count(*) FROM incidents WHERE kind='schema_review' AND status='open'")[0][0], 0)
+            finally:
+                stop(api)
+
+            # Comparable run distributions use immutable observations and explicit sample limits.
+            fixture.execute("UPDATE distribution_policies SET min_samples=2 WHERE singleton")
+            for category in ("residential", "commercial"):
+                run = fixture.query("""INSERT INTO ingestion_runs(id,source_id,mode,state,pages_fetched)
+                  VALUES(gen_random_uuid(),%s,'snapshot','running',1) RETURNING id""", (CHICAGO,))[0][0]
+                fixture.execute("""UPDATE canonical_permits SET last_run_id=%s,
+                  record=jsonb_set(record,'{fields,permit_category}',to_jsonb(%s::text),true)
+                  WHERE source_id=%s""", (run, category, CHICAGO))
+                fixture.execute("UPDATE ingestion_runs SET state='succeeded',finished_at=now() WHERE id=%s", (run,))
+            self.assertGreater(fixture.query("SELECT count(*) FROM distribution_violations WHERE field='permit_category'")[0][0], 0)
+            self.assertGreater(fixture.query("SELECT count(*) FROM incidents WHERE kind='distribution_anomaly'")[0][0], 0)
+
     def test_privacy_redaction_retention_and_source_erasure(self):
         from permitsignal_analytics.privacy import purge
 
@@ -112,9 +186,12 @@ class PipelineIntegration(unittest.TestCase):
             # Removing a mapped field preserves the new schema and records the missing value.
             fixture.drop_permit_column = True
             del fixture.rows["chicago"][0]["permit_"]
-            fixture.ingest()
+            blocked = fixture.ingest(check=False)
+            self.assertNotEqual(blocked.returncode, 0)
             self.assertEqual(fixture.query("SELECT count(*) FROM schema_snapshots")[0][0], 3)
-            self.assertIsNone(fixture.query("SELECT permit_number FROM canonical_permits WHERE source_id=%s AND source_record_id='1'", (CHICAGO,))[0][0])
+            self.assertEqual(fixture.query("SELECT permit_number FROM canonical_permits WHERE source_id=%s AND source_record_id='1'", (CHICAGO,))[0][0], "P-1")
+            self.assertEqual(fixture.query("SELECT count(*) FROM source_schema_reviews WHERE state='pending'")[0][0], 1)
+            self.assertEqual(fixture.query("SELECT count(*) FROM incidents WHERE kind='schema_review' AND status='open'")[0][0], 1)
 
             profile = json.loads((ROOT / "configs/confidence-profiles/default.v1.json").read_text())
             profile["version"] = "1.1.0"

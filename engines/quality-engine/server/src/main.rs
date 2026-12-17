@@ -59,6 +59,7 @@ fn app() -> Router {
         .route("/v1/mappings/{source_id}", get(mapping))
         .route("/v1/schema/diff", post(schema_diff))
         .route("/v1/duplicates/compare", post(compare_duplicates))
+        .route("/v1/duplicates/compare-batch", post(compare_batch))
         .layer(DefaultBodyLimit::max(2_000_000))
         .layer(axum::middleware::from_fn(telemetry::middleware))
 }
@@ -241,6 +242,20 @@ async fn compare_duplicates(
     Json(input): Json<DuplicateInput>,
 ) -> Json<permit_entity_resolution::MatchEvidence> {
     Json(permit_entity_resolution::compare(&input.left, &input.right))
+}
+
+async fn compare_batch(
+    Json(input): Json<Vec<DuplicateInput>>,
+) -> Result<Json<Vec<permit_entity_resolution::MatchEvidence>>, StatusCode> {
+    if input.len() > 200 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    Ok(Json(
+        input
+            .iter()
+            .map(|pair| permit_entity_resolution::compare(&pair.left, &pair.right))
+            .collect(),
+    ))
 }
 
 #[cfg(test)]
