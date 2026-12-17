@@ -202,6 +202,10 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 	if _, err = pool.Exec(ctx, `INSERT INTO schema_snapshots(source_id,run_id,schema_sha256,schema) VALUES($1,$2,$3,$4) ON CONFLICT(source_id,schema_sha256) DO NOTHING`, source.ID, runID, metadataHash, metadata); err != nil {
 		return result, err
 	}
+	blocked, gateErr := checkSchemaReview(ctx, pool, source.ID, source.Provider, metadataHash, runID.String(), schema.IdentityField, metadata)
+	if gateErr != nil {
+		return result, gateErr
+	}
 	var cursor, priorState string
 	checkpointErr := pool.QueryRow(ctx, `SELECT c.cursor, COALESCE(r.state,'') FROM source_mode_checkpoints c LEFT JOIN ingestion_runs r ON r.id=c.last_run_id WHERE c.source_id=$1 AND c.checkpoint_key=$2`, source.ID, checkpointKey).Scan(&cursor, &priorState)
 	if checkpointErr != nil && !errors.Is(checkpointErr, pgx.ErrNoRows) {
@@ -210,6 +214,9 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 	}
 	if checkpointErr != nil || !shouldResumeCheckpoint(priorState) {
 		cursor = initialCursor
+	}
+	if blocked {
+		cursor = ""
 	}
 	quality := &http.Client{Timeout: 30 * time.Second}
 	for pageNo := 1; pageNo <= cfg.MaxPages; pageNo++ {
@@ -221,7 +228,7 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 			err = e
 			return result, err
 		}
-		if len(page.Records) == 0 {
+		if len(page.Records) == 0 && !blocked {
 			result.Complete = true
 			break
 		}
@@ -243,6 +250,21 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 		if e != nil {
 			err = e
 			return result, err
+		}
+		if blocked {
+			_, e = pool.Exec(ctx, `INSERT INTO raw_artifacts(run_id,source_id,object_key,sha256,byte_length,page_number,media_type,identity_field)
+			  VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, runID, source.ID, key, checksum, len(page.Raw), pageNo, mediaType, schema.IdentityField)
+			if e != nil {
+				return result, e
+			}
+			result.Pages++
+			result.Fetched += len(page.Records)
+			cursor = page.NextCursor
+			if page.Complete || len(page.Records) == 0 {
+				result.Complete = true
+				break
+			}
+			continue
 		}
 		pageProcessed, pageQuarantined := 0, 0
 		_, e = measureStage(ctx, pool, runID.String(), "process_commit", pageNo, func(ctx context.Context) (struct{}, stageCounts, error) {
@@ -367,6 +389,9 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 			result.Complete = true
 			break
 		}
+	}
+	if blocked {
+		return result, fmt.Errorf("schema change requires approval before publication")
 	}
 	if !result.Complete {
 		result.State = "partial"

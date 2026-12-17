@@ -95,6 +95,13 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 	if unavailable {
 		return result, fmt.Errorf("source run contains raw pages removed by retention")
 	}
+	var pending bool
+	if err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM source_schema_reviews WHERE source_id=$1 AND schema_hash=$2 AND state='pending')`, source.ID, metadataHash).Scan(&pending); err != nil {
+		return result, err
+	}
+	if pending {
+		return result, fmt.Errorf("schema change requires approval before replay")
+	}
 	if metadataHash == "" || len(metadata) == 0 {
 		return result, fmt.Errorf("source run has no stored metadata snapshot")
 	}
@@ -164,8 +171,23 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 		return result, err
 	}
 	rows.Close()
+	var approvedReview bool
+	if err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM source_schema_reviews WHERE source_id=$1 AND schema_hash=$2 AND state='approved')`, source.ID, metadataHash).Scan(&approvedReview); err != nil {
+		return result, err
+	}
+	if approvedReview && len(artifacts) != totalArtifacts {
+		return result, fmt.Errorf("schema review replay requires all stored pages")
+	}
 	if len(artifacts) == 0 {
 		return result, fmt.Errorf("source run has no raw pages to replay")
+	}
+	var reviewTx pgx.Tx
+	if approvedReview {
+		reviewTx, err = pool.Begin(ctx)
+		if err != nil {
+			return result, err
+		}
+		defer reviewTx.Rollback(context.Background())
 	}
 	quality := &http.Client{Timeout: 30 * time.Second}
 	for _, a := range artifacts {
@@ -216,9 +238,13 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 		}
 		pageProcessed, pageQuarantined := 0, 0
 		_, stageErr := measureStage(ctx, pool, runID.String(), "replay_process", a.page, func(ctx context.Context) (struct{}, stageCounts, error) {
-			tx, beginErr := pool.Begin(ctx)
-			if beginErr != nil {
-				return struct{}{}, stageCounts{records: len(records)}, beginErr
+			tx := reviewTx
+			if tx == nil {
+				var beginErr error
+				tx, beginErr = pool.Begin(ctx)
+				if beginErr != nil {
+					return struct{}{}, stageCounts{records: len(records)}, beginErr
+				}
 			}
 
 			for rowIndex, row := range records {
@@ -230,7 +256,7 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 					pageQuarantined++
 					continue
 				}
-				if err = processReplayRecord(ctx, tx, quality, cfg.QualityURL, source, pageIdentity, runID, a.id, row); err != nil {
+				if err = processReplayRecord(ctx, tx, quality, cfg.QualityURL, source, pageIdentity, runID, a.id, row, reviewTx != nil); err != nil {
 					if errors.Is(err, errRecordTooLarge) {
 						err = recordDeadLetter(ctx, tx, source.ID, runID.String(), a.id, rowIndex, "quality_payload_too_large")
 						if err == nil {
@@ -246,8 +272,10 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 				_ = tx.Rollback(ctx)
 				return struct{}{}, stageCounts{records: len(records)}, err
 			}
-			if err = tx.Commit(ctx); err != nil {
-				return struct{}{}, stageCounts{records: len(records)}, err
+			if reviewTx == nil {
+				if err = tx.Commit(ctx); err != nil {
+					return struct{}{}, stageCounts{records: len(records)}, err
+				}
 			}
 			return struct{}{}, stageCounts{records: len(records), processed: pageProcessed, quarantined: pageQuarantined}, nil
 		})
@@ -258,6 +286,14 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 		result.Quarantined += pageQuarantined
 		result.Pages++
 		result.Fetched += len(records)
+	}
+	if reviewTx != nil {
+		if result.Quarantined > 0 {
+			return result, fmt.Errorf("schema review replay contains quarantined records")
+		}
+		if err = reviewTx.Commit(ctx); err != nil {
+			return result, err
+		}
 	}
 	result.Complete = len(artifacts) == totalArtifacts
 	if !result.Complete {
@@ -294,7 +330,7 @@ func replayIdentityField(provider string, metadata []byte, configured string) (s
 	}
 }
 
-func processReplayRecord(ctx context.Context, tx pgx.Tx, quality *http.Client, qualityURL string, source registry.Entry, identityField string, runID uuid.UUID, artifactID int64, row connectors.Record) error {
+func processReplayRecord(ctx context.Context, tx pgx.Tx, quality *http.Client, qualityURL string, source registry.Entry, identityField string, runID uuid.UUID, artifactID int64, row connectors.Record, strict bool) error {
 	recordID, valid := sourceRecordIdentity(row, identityField)
 	if !valid {
 		return fmt.Errorf("record has invalid source identity")
@@ -335,6 +371,19 @@ func processReplayRecord(ctx context.Context, tx pgx.Tx, quality *http.Client, q
 	}
 	if err = json.Unmarshal(responseBytes, &processed); err != nil {
 		return err
+	}
+	if strict {
+		var violations []struct {
+			Severity string `json:"severity"`
+		}
+		if err = json.Unmarshal(processed.Violations, &violations); err != nil {
+			return err
+		}
+		for _, v := range violations {
+			if v.Severity == "error" || v.Severity == "critical" {
+				return fmt.Errorf("schema review replay failed validation")
+			}
+		}
 	}
 	var identity canonicalIdentity
 	if err = json.Unmarshal(processed.Record, &identity); err != nil {

@@ -24,7 +24,7 @@ Local ingestion stores original permit payloads, which can contain names, contac
 
 The browser source check retrieves metadata and aggregate counts. Record-level ingestion is a separate, explicitly bounded CLI operation. Source reachability is not an availability SLO, and public availability does not grant rights to store or redistribute all dataset fields. Review publisher terms and applicable privacy obligations before ingestion or publication.
 
-Duplicate candidate discovery uses persisted canonical permit numbers or parcel identifiers with corroborating fields. Candidate evidence and human decisions are audited; the workflow never merges records. This deterministic blocking pass is a review aid, not a calibrated probabilistic match service.
+Duplicate candidate discovery uses indexed blocking and quality-engine scoring. Candidate evidence and human decisions are audited. Only authorized reviewers can merge or reverse records. See [entity resolution](entity-resolution.md).
 
 Analytics snapshots contain canonical normalized fields and confidence/quality data. Local snapshot directories are ignored by Git; control their filesystem access and deletion in accordance with the source terms and organizational policy.
 

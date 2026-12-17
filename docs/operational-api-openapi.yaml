@@ -8,6 +8,94 @@ servers:
 security:
   - sessionCookie: []
 paths:
+  /v1/duplicates/{reviewID}/merge:
+    post:
+      summary: Merge a confirmed duplicate with explicit field selection
+      parameters:
+        - { name: reviewID, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [winner, fieldSources]
+              properties:
+                winner: { type: string, enum: [left, right] }
+                fieldSources:
+                  type: object
+                  additionalProperties: { type: string, enum: [winner, other] }
+      responses:
+        "201": { description: Merge created }
+        "400": { description: Invalid field selection }
+        "409": { description: Review or merge conflict }
+  /v1/merges:
+    get:
+      summary: List merge and reversal history
+      responses:
+        "200": { description: Merge history }
+  /v1/merges/{mergeID}/reverse:
+    post:
+      summary: Reverse an active merge
+      parameters:
+        - { name: mergeID, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200": { description: Merge reversed }
+        "409": { description: No active merge }
+  /v1/schema-reviews:
+    get:
+      summary: List schema reviews and their baselines
+      parameters:
+        - { name: source, in: query, schema: { type: string, maxLength: 128 } }
+      responses:
+        "200": { description: Schema review history }
+  /v1/schema-reviews/{sourceID}/{hash}/approve:
+    post:
+      summary: Approve a schema for validated raw replay
+      parameters:
+        - { name: sourceID, in: path, required: true, schema: { type: string } }
+        - { name: hash, in: path, required: true, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve: { type: boolean, const: true }
+      responses:
+        "200": { description: Approved schema and run identifier for replay }
+        "409": { description: Pending review not found }
+  /v1/quality/distribution-violations:
+    get:
+      summary: List statistical distribution findings
+      parameters:
+        - { name: source, in: query, schema: { type: string, maxLength: 128 } }
+      responses:
+        "200": { description: Distribution findings }
+  /v1/quality/distribution-policy:
+    get:
+      summary: Read distribution thresholds
+      responses:
+        "200": { description: Current policy }
+    put:
+      summary: Update distribution thresholds
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [minSamples, variationThreshold, volumeZThreshold, historyRuns]
+              properties:
+                minSamples: { type: integer, minimum: 2, maximum: 1000000 }
+                variationThreshold: { type: number, exclusiveMinimum: 0, maximum: 1 }
+                volumeZThreshold: { type: number, exclusiveMinimum: 0, maximum: 100 }
+                historyRuns: { type: integer, minimum: 5, maximum: 100 }
+      responses:
+        "200": { description: Updated policy }
+        "400": { description: Invalid policy }
   /v1/privacy/policy:
     get:
       summary: Read the active field redaction policy

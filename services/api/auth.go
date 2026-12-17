@@ -232,6 +232,12 @@ func roleMayAccess(userRole role, method, path string) bool {
 	if method == http.MethodPatch && strings.HasPrefix(path, "/v1/incidents/") {
 		return userRole == roleQualityReviewer
 	}
+	if method == http.MethodPost && strings.HasPrefix(path, "/v1/schema-reviews/") && strings.HasSuffix(path, "/approve") {
+		return userRole == roleDataEngineer || userRole == roleQualityReviewer
+	}
+	if method == http.MethodPost && (strings.HasPrefix(path, "/v1/duplicates/") && strings.HasSuffix(path, "/merge") || strings.HasPrefix(path, "/v1/merges/") && strings.HasSuffix(path, "/reverse")) {
+		return userRole == roleQualityReviewer
+	}
 	if method == http.MethodPatch && strings.HasPrefix(path, "/v1/duplicates/") {
 		return userRole == roleQualityReviewer
 	}
