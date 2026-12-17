@@ -46,7 +46,7 @@ FROM read_parquet('data/published/<snapshot-id>/canonical_permits/**/*.parquet',
 GROUP BY 1, 2 ORDER BY 1, 2;
 ```
 
-Published files may contain sensitive fields. Restrict filesystem access and remove snapshots according to the applicable retention policy. Automatic snapshot retention is not implemented.
+Published files may contain sensitive fields. Restrict filesystem access. Privacy revisions invalidate older snapshots for API queries. Use the [privacy purge workflow](privacy.md) to remove obsolete files. General age-based snapshot retention is not automated.
 
 ## Verification
 

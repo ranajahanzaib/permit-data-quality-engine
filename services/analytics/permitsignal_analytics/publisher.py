@@ -25,7 +25,7 @@ SELECT source_id, source_record_id, municipality_id, permit_number,
        record->'fields' AS fields, violations, confidence,
        ST_X(geom) AS longitude, ST_Y(geom) AS latitude,
        first_seen_at, last_seen_at, last_run_id
-FROM canonical_permits
+FROM public_permits
 ORDER BY municipality_id, source_id, source_record_id
 """
 BATCH_SIZE = 5000
@@ -173,6 +173,7 @@ def publish(dsn: str, root: Path) -> Path:
         with psycopg.connect(dsn, row_factory=dict_row) as connection:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             connection.execute("SET LOCAL TIME ZONE 'UTC'")
+            privacy_revision = connection.execute("SELECT revision FROM privacy_policy WHERE singleton").fetchone()["revision"]
             counts = {name: _write_dataset(connection, temp_dir, name, spec) for name, spec in DATASETS.items()}
 
         parquet_glob = str(temp_dir / "canonical_permits" / "**" / "*.parquet")
@@ -192,6 +193,7 @@ def publish(dsn: str, root: Path) -> Path:
         ]
         manifest = {
             "snapshotId": snapshot_id, "createdAt": datetime.now(UTC).isoformat(), "schemaVersion": SCHEMA_VERSION,
+            "privacyRevision": privacy_revision,
             "recordCount": counts["canonical_permits"], "partitioning": ["municipality_id", "reporting_month"],
             "datasets": {name: {"rows": count, "partitioning": ["municipality_id", "reporting_month"] if name == "canonical_permits" else ["observation_month"]}
                          for name, count in counts.items()},

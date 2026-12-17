@@ -22,12 +22,14 @@ def test_publish_and_query_history(monkeypatch, tmp_path):
     try:
         def scoped_connect(*args, **kwargs):
             connection = psycopg.connect(*args, **kwargs)
-            connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+            connection.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
             return connection
 
         with scoped_connect(dsn) as connection:
             connection.execute((Path(__file__).parent / "analytics_fixture.sql").read_text())
             connection.execute((root / "database/migrations/0010_analytics_history.sql").read_text())
+            connection.execute("ALTER TABLE sources ADD COLUMN enabled boolean DEFAULT true; ALTER TABLE canonical_permits ADD COLUMN raw_artifact_id bigint; CREATE TABLE raw_artifacts(id bigint)")
+            connection.execute((root / "database/migrations/0013_privacy_controls.sql").read_text())
             connection.execute("UPDATE canonical_permits SET content_fingerprint='f2',record='{ \"fields\": { \"permit_number\": \"P2\" } }' WHERE source_id='city'")
             connection.execute("UPDATE ingestion_runs SET state='running' WHERE source_id='city'")
             connection.execute("UPDATE ingestion_runs SET state='succeeded' WHERE source_id='city'")
@@ -51,6 +53,22 @@ def test_publish_and_query_history(monkeypatch, tmp_path):
             query(tmp_path, "../../etc", snapshot.name, None, 10, 0)
         with pytest.raises(ValueError):
             query(tmp_path, "canonical_permits", "../escape", None, 10, 0)
+        with scoped_connect(dsn) as connection:
+            connection.execute("UPDATE privacy_policy SET redacted_fields=ARRAY['permit_number','source_record_id'] WHERE singleton")
+            revision = connection.execute("SELECT revision FROM privacy_policy").fetchone()[0]
+            public_id, number, record = connection.execute("SELECT source_record_id,permit_number,record FROM public_permits").fetchone()
+            assert public_id.startswith("redacted-") and number is None
+            assert record["source_record_id"] == public_id and "permit_number" not in record["fields"]
+        assert not snapshots(tmp_path, revision)
+        with pytest.raises(FileNotFoundError):
+            query(tmp_path, "canonical_permits", snapshot.name, None, 10, 0, revision)
+        from permitsignal_analytics import privacy
+        monkeypatch.setattr(privacy, "psycopg", SimpleNamespace(connect=scoped_connect))
+        assert privacy.purge(dsn, tmp_path) == [snapshot.name]
+        assert snapshot.exists()
+        assert privacy.purge(dsn, tmp_path, apply=True) == [snapshot.name]
+        assert not snapshot.exists()
+
     finally:
         with psycopg.connect(dsn, autocommit=True) as connection:
             connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import duckdb
+import psycopg
 from opentelemetry import trace
 from opentelemetry.propagate import extract
 from opentelemetry.trace import SpanKind
@@ -26,6 +27,17 @@ SNAPSHOT_ID = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$")
 # Keep raw fields and JSON payloads out of the operational API.
 PRIVATE_COLUMNS = {"fields_json", "permit_fields_json", "violations_json", "confidence_json", "dimensions_json"}
 SLOTS = threading.BoundedSemaphore(4)
+
+
+def current_privacy_revision() -> int:
+    dsn = os.environ.get("DATABASE_URL")
+    if not dsn:
+        raise RuntimeError("privacy policy database is unavailable")
+    with psycopg.connect(dsn, connect_timeout=3) as connection:
+        row = connection.execute("SELECT revision FROM privacy_policy WHERE singleton").fetchone()
+        if row is None:
+            raise RuntimeError("privacy policy is unavailable")
+        return row[0]
 
 
 def _json_value(value):
@@ -51,7 +63,7 @@ def _manifest(root: Path, snapshot_id: str) -> dict:
     return manifest
 
 
-def snapshots(root: Path) -> list[dict]:
+def snapshots(root: Path, privacy_revision: int | None = None) -> list[dict]:
     if not root.exists():
         return []
     result = []
@@ -60,6 +72,8 @@ def snapshots(root: Path) -> list[dict]:
             continue
         try:
             manifest = _manifest(root, path.name)
+            if privacy_revision is not None and manifest.get("privacyRevision") != privacy_revision:
+                continue
             result.append({"snapshotId": path.name, "createdAt": manifest["createdAt"],
                            "datasets": list(manifest.get("datasets", {"canonical_permits": {}}))})
         except (ValueError, OSError, KeyError):
@@ -68,17 +82,19 @@ def snapshots(root: Path) -> list[dict]:
 
 
 @tracer.start_as_current_span("analytics.query")
-def query(root: Path, dataset: str, snapshot_id: str | None, source: str | None, limit: int, offset: int) -> dict:
+def query(root: Path, dataset: str, snapshot_id: str | None, source: str | None, limit: int, offset: int, privacy_revision: int | None = None) -> dict:
     if dataset not in DATASETS and dataset != "source-summary":
         raise ValueError("unknown dataset")
     if not 1 <= limit <= 500 or not 0 <= offset <= 1_000_000 or (source is not None and len(source) > 128):
         raise ValueError("invalid query bounds")
     if snapshot_id is None:
-        available = snapshots(root)
+        available = snapshots(root, privacy_revision)
         if not available:
             raise FileNotFoundError("no published snapshots")
         snapshot_id = available[0]["snapshotId"]
     manifest = _manifest(root, snapshot_id)
+    if privacy_revision is not None and manifest.get("privacyRevision") != privacy_revision:
+        raise FileNotFoundError("snapshot no longer meets the current privacy policy")
     name = "canonical_permits" if dataset == "source-summary" else dataset
     available = manifest.get("datasets", {"canonical_permits": {"rows": manifest.get("recordCount", 0)}})
     if name not in available:
@@ -159,14 +175,14 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/healthz":
                 result = {"status": "ok"}
             elif parsed.path == "/v1/analytics/snapshots":
-                result = {"items": snapshots(root)}
+                result = {"items": snapshots(root, current_privacy_revision())}
             elif parsed.path.startswith("/v1/analytics/query/"):
                 params = parse_qs(parsed.query, keep_blank_values=True)
                 if set(params) - {"snapshot", "source", "limit", "offset"} or any(len(v) != 1 for v in params.values()):
                     raise ValueError("invalid query parameters")
                 result = query(root, parsed.path.removeprefix("/v1/analytics/query/"),
                                params.get("snapshot", [None])[0], params.get("source", [None])[0],
-                               int(params.get("limit", ["100"])[0]), int(params.get("offset", ["0"])[0]))
+                               int(params.get("limit", ["100"])[0]), int(params.get("offset", ["0"])[0]), current_privacy_revision())
             else:
                 raise FileNotFoundError("endpoint not found")
             self.send_json(200, result)

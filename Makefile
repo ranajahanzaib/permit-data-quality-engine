@@ -1,4 +1,4 @@
-.PHONY: alerts setup dev dev-web down migrate seed ingest worker analytics analytics-api reports rescore storage test-confidence-sql test-dead-letters-sql test-storage-sql test build test-engine-build test-contracts test-integration test-browser benchmark
+.PHONY: alerts setup dev dev-web down migrate seed ingest worker analytics analytics-api reports rescore storage privacy test-confidence-sql test-dead-letters-sql test-storage-sql test build test-engine-build test-contracts test-integration test-browser benchmark
 
 -include .env
 
@@ -55,6 +55,8 @@ migrate:
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0011_incident_alerting.sql
 	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0012_api_source_configuration.sql
 
+	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U permitsignal -d permitsignal -f /docker-entrypoint-initdb.d/0013_privacy_controls.sql
+
 alerts:
 	cd services/ingestion && $(GO_ENV) DATABASE_URL='$(DATABASE_URL)' go run ./cmd/ingestion alerts
 
@@ -66,6 +68,13 @@ STORAGE_AFTER ?=
 STORAGE_APPLY ?= false
 storage:
 	cd services/ingestion && $(GO_ENV) go run ./cmd/ingestion storage --action='$(STORAGE_ACTION)' --source='$(SOURCE_ID)' --days=$(STORAGE_DAYS) --grace-hours=$(STORAGE_GRACE_HOURS) --max-objects=$(STORAGE_MAX_OBJECTS) --after='$(STORAGE_AFTER)' --apply=$(STORAGE_APPLY)
+
+PRIVACY_ACTION ?= prune
+PRIVACY_DAYS ?=
+PRIVACY_APPLY ?= false
+privacy:
+	@test -n "$(SOURCE_ID)" || { echo "Set SOURCE_ID"; exit 2; }
+	cd services/ingestion && $(GO_ENV) go run ./cmd/ingestion privacy --action='$(PRIVACY_ACTION)' --source='$(SOURCE_ID)' $(if $(PRIVACY_DAYS),--days='$(PRIVACY_DAYS)',) --apply=$(PRIVACY_APPLY)
 
 seed:
 	cd services/ingestion && $(GO_ENV) DATABASE_URL='$(DATABASE_URL)' go run ./cmd/ingestion seed

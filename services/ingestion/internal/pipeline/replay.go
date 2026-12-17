@@ -67,6 +67,13 @@ func ReplayRaw(ctx context.Context, source registry.Entry, cfg Config, originalR
 		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended($1,0))`, source.ID)
 	}()
 
+	var erased bool
+	if err = conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM privacy_source_deletions WHERE source_id=$1)`, source.ID).Scan(&erased); err != nil {
+		return result, err
+	}
+	if erased {
+		return result, fmt.Errorf("source is subject to a deletion request")
+	}
 	var originalSource, metadataHash string
 	var metadata []byte
 	err = pool.QueryRow(ctx, `SELECT r.source_id,COALESCE(r.metadata_sha256,''),s.schema FROM ingestion_runs r LEFT JOIN schema_snapshots s ON s.source_id=r.source_id AND s.schema_sha256=r.metadata_sha256 WHERE r.id=$1`, originalID).Scan(&originalSource, &metadataHash, &metadata)

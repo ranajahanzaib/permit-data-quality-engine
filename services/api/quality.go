@@ -23,7 +23,7 @@ func (s *server) qualityViolations(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	rows, err := s.db.Query(ctx, `SELECT jsonb_build_object('sourceId',p.source_id,'sourceRecordId',p.source_record_id,
 		'municipalityId',p.municipality_id,'permitNumber',p.permit_number,'violation',v)
-		FROM canonical_permits p CROSS JOIN LATERAL jsonb_array_elements(p.violations) v
+		FROM public_permits p CROSS JOIN LATERAL jsonb_array_elements(p.violations) v
 		WHERE ($1='' OR p.source_id=$1) AND ($2='' OR v->>'severity'=$2)
 		ORDER BY p.source_id,p.source_record_id,v->>'rule_id' LIMIT $3`, source, severity, limit)
 	if err != nil {

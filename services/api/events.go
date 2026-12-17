@@ -129,7 +129,7 @@ func (s *server) readEvents(ctx context.Context, cursor eventCursor) ([]streamEv
 		}
 		return nil
 	}
-	if err := appendRows(`SELECT id,occurred_at,jsonb_build_object('id',id,'actor',actor,'action',action,'targetType',target_type,'targetId',target_id,'details',details)
+	if err := appendRows(`SELECT id,occurred_at,jsonb_build_object('id',id,'actor',actor,'action',action,'targetType',target_type,'targetId',target_id)
 		FROM audit_events WHERE (occurred_at,id)>($1,$2) ORDER BY occurred_at,id LIMIT 100`, "activity", "activity", cursor.Activity.At, cursor.Activity.ID); err != nil {
 		return nil, err
 	}

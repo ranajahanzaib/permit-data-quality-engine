@@ -8,6 +8,33 @@ servers:
 security:
   - sessionCookie: []
 paths:
+  /v1/privacy/policy:
+    get:
+      summary: Read the active field redaction policy
+      responses:
+        "200": { description: Redacted fields and policy revision }
+        "401": { description: Authentication required }
+        "503": { description: Policy storage unavailable }
+    put:
+      summary: Replace the field redaction policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [redactedFields]
+              properties:
+                redactedFields:
+                  type: array
+                  maxItems: 100
+                  items: { type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,127}$' }
+      responses:
+        "200": { description: Updated policy and revision }
+        "400": { description: Invalid policy }
+        "403": { description: Administrator access required }
+        "503": { description: Policy storage unavailable }
   /v1/alert-policies:
     get:
       summary: List incident alert policies

@@ -382,7 +382,7 @@ func deleteCandidate(ctx context.Context, pool *pgxpool.Pool, s3 *minio.Client, 
 	if err = tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	if err = s3.RemoveObject(ctx, bucket, c.key, minio.RemoveObjectOptions{}); err != nil {
+	if err = removeObjectVersions(ctx, s3, bucket, c.key, true); err != nil {
 		return false, err
 	}
 	tx, err = conn.Begin(ctx)

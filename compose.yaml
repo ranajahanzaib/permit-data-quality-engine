@@ -62,6 +62,7 @@ services:
       context: .
       dockerfile: infrastructure/docker/analytics-query.Dockerfile
     environment:
+      DATABASE_URL: postgres://permitsignal:${POSTGRES_PASSWORD:-local-development-only}@postgres:5432/permitsignal?sslmode=disable
       ANALYTICS_BIND: 0.0.0.0:8083
       ANALYTICS_SNAPSHOT_DIR: /snapshots
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}

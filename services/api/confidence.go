@@ -32,18 +32,22 @@ func (s *server) confidenceHistory(w http.ResponseWriter, r *http.Request, sourc
 		return
 	}
 	table := "record_confidence_snapshots"
-	where := "source_id=$1 AND source_record_id=$2"
+	where := "source_id=$1 AND source_record_id=(SELECT internal_record_id FROM public_permits WHERE source_id=$1 AND source_record_id=$2)"
 	args := []any{r.PathValue("sourceID"), r.PathValue("recordID")}
 	if source {
 		table = "source_reliability_snapshots"
 		where = "source_id=$1 AND $2::text=''"
 		args[1] = ""
 	}
+	projection := "to_jsonb(h) || jsonb_build_object('source_record_id',$2::text)"
+	if source {
+		projection = "to_jsonb(h)"
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	if from != "" {
 		args = append(args, from, to)
-		query := "SELECT to_jsonb(h) FROM (SELECT DISTINCT ON (methodology_version) * FROM " + table +
+		query := "SELECT " + projection + " FROM (SELECT DISTINCT ON (methodology_version) * FROM " + table +
 			" WHERE " + where + " AND methodology_version IN ($3,$4) ORDER BY methodology_version,observed_at DESC,id DESC) h"
 		rows, err := s.db.Query(ctx, query, args...)
 		if err != nil {
@@ -89,7 +93,7 @@ func (s *server) confidenceHistory(w http.ResponseWriter, r *http.Request, sourc
 		return
 	}
 	args = append(args, limit)
-	query := "SELECT to_jsonb(h) FROM (SELECT * FROM " + table + " WHERE " + where + " ORDER BY observed_at DESC,id DESC LIMIT $3) h"
+	query := "SELECT " + projection + " FROM (SELECT * FROM " + table + " WHERE " + where + " ORDER BY observed_at DESC,id DESC LIMIT $3) h"
 	rows, err := s.db.Query(ctx, query, args...)
 	if err != nil {
 		writeError(w, 503, "confidence history unavailable")

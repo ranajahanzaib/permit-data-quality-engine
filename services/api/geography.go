@@ -80,13 +80,13 @@ func (s *server) geographicCoverage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	var totals geographicSummary
-	const stats = `SELECT count(*),count(*) FILTER (WHERE geom IS NOT NULL),count(*) FILTER (WHERE NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NULL OR NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NULL),count(*) FILTER (WHERE (NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NULL) <> (NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NULL)),count(*) FILTER (WHERE geom IS NULL AND NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NOT NULL AND NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NOT NULL),count(*) FILTER (WHERE geom IS NOT NULL AND NULLIF(confidence->>'score','')::double precision < 50),count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(violations)='array' THEN violations ELSE '[]'::jsonb END) v WHERE v->>'rule_id' LIKE 'geo.%')),avg(NULLIF(confidence->>'score','')::double precision) FROM canonical_permits`
+	const stats = `SELECT count(*),count(*) FILTER (WHERE geom IS NOT NULL),count(*) FILTER (WHERE NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NULL OR NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NULL),count(*) FILTER (WHERE (NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NULL) <> (NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NULL)),count(*) FILTER (WHERE geom IS NULL AND NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NOT NULL AND NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NOT NULL),count(*) FILTER (WHERE geom IS NOT NULL AND NULLIF(confidence->>'score','')::double precision < 50),count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(violations)='array' THEN violations ELSE '[]'::jsonb END) v WHERE v->>'rule_id' LIKE 'geo.%')),avg(NULLIF(confidence->>'score','')::double precision) FROM public_permits`
 	err = s.db.QueryRow(ctx, stats).Scan(&totals.RecordCount, &totals.GeocodedCount, &totals.MissingCoordinateCount, &totals.PartialCoordinateCount, &totals.InvalidCoordinateCount, &totals.LowConfidenceGeocodedCount, &totals.SpatialValidationFailureCount, &totals.AverageConfidence)
 	if err != nil {
 		writeError(w, 503, "geographic summary unavailable")
 		return
 	}
-	rows, err := s.db.Query(ctx, `SELECT source_id,municipality_id,count(*),count(*) FILTER (WHERE geom IS NOT NULL),count(*) FILTER (WHERE NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NULL OR NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NULL),count(*) FILTER (WHERE (NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NULL) <> (NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NULL)),count(*) FILTER (WHERE geom IS NULL AND NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NOT NULL AND NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NOT NULL),count(*) FILTER (WHERE geom IS NOT NULL AND NULLIF(confidence->>'score','')::double precision < 50),count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(violations)='array' THEN violations ELSE '[]'::jsonb END) v WHERE v->>'rule_id' LIKE 'geo.%')),avg(NULLIF(confidence->>'score','')::double precision) FROM canonical_permits GROUP BY source_id,municipality_id ORDER BY municipality_id,source_id`)
+	rows, err := s.db.Query(ctx, `SELECT source_id,municipality_id,count(*),count(*) FILTER (WHERE geom IS NOT NULL),count(*) FILTER (WHERE NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NULL OR NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NULL),count(*) FILTER (WHERE (NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NULL) <> (NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NULL)),count(*) FILTER (WHERE geom IS NULL AND NULLIF(btrim(record #>> '{fields,latitude}'),'') IS NOT NULL AND NULLIF(btrim(record #>> '{fields,longitude}'),'') IS NOT NULL),count(*) FILTER (WHERE geom IS NOT NULL AND NULLIF(confidence->>'score','')::double precision < 50),count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(violations)='array' THEN violations ELSE '[]'::jsonb END) v WHERE v->>'rule_id' LIKE 'geo.%')),avg(NULLIF(confidence->>'score','')::double precision) FROM public_permits GROUP BY source_id,municipality_id ORDER BY municipality_id,source_id`)
 	if err != nil {
 		writeError(w, 503, "geographic source coverage unavailable")
 		return
@@ -110,7 +110,7 @@ func (s *server) geographicCoverage(w http.ResponseWriter, r *http.Request) {
 
 	filter, args := geographyPointFilter(sourceID, bounds)
 	var pointCount int64
-	if err = s.db.QueryRow(ctx, `SELECT count(*) FROM canonical_permits WHERE geom IS NOT NULL`+filter, args...).Scan(&pointCount); err != nil {
+	if err = s.db.QueryRow(ctx, `SELECT count(*) FROM public_permits WHERE geom IS NOT NULL`+filter, args...).Scan(&pointCount); err != nil {
 		writeError(w, 503, "geographic point count unavailable")
 		return
 	}
@@ -125,13 +125,13 @@ func (s *server) geographicCoverage(w http.ResponseWriter, r *http.Request) {
 		aggregateStep = .01
 	}
 	aggregated := aggregateStep > 0
-	query := `SELECT source_id,municipality_id,NULLIF(record #>> '{fields,permit_category}',''),NULLIF(record #>> '{fields,original_status}',''),NULLIF(record #>> '{fields,issuance_date}',''),NULLIF(confidence->>'score','')::double precision,CASE WHEN jsonb_typeof(violations)='array' THEN jsonb_array_length(violations) ELSE 0 END,ST_X(geom),ST_Y(geom),0::bigint FROM canonical_permits WHERE geom IS NOT NULL` + filter + ` ORDER BY last_seen_at DESC,source_id,source_record_id LIMIT $` + strconv.Itoa(len(args)+1)
+	query := `SELECT source_id,municipality_id,NULLIF(record #>> '{fields,permit_category}',''),NULLIF(record #>> '{fields,original_status}',''),NULLIF(record #>> '{fields,issuance_date}',''),NULLIF(confidence->>'score','')::double precision,CASE WHEN jsonb_typeof(violations)='array' THEN jsonb_array_length(violations) ELSE 0 END,ST_X(geom),ST_Y(geom),0::bigint FROM public_permits WHERE geom IS NOT NULL` + filter + ` ORDER BY last_seen_at DESC,source_id,source_record_id LIMIT $` + strconv.Itoa(len(args)+1)
 	if aggregated {
 		category := `NULL::text`
 		if mapMode == "category" {
 			category = `mode() WITHIN GROUP (ORDER BY COALESCE(NULLIF(record #>> '{fields,permit_category}',''),'Unclassified'))`
 		}
-		query = `SELECT source_id,municipality_id,` + category + `,NULL::text,NULL::text,avg(NULLIF(confidence->>'score','')::double precision),sum(CASE WHEN jsonb_typeof(violations)='array' THEN jsonb_array_length(violations) ELSE 0 END)::int,ST_X(ST_Centroid(ST_Collect(geom))),ST_Y(ST_Centroid(ST_Collect(geom))),count(*) FROM canonical_permits WHERE geom IS NOT NULL` + filter + ` GROUP BY source_id,municipality_id,ST_SnapToGrid(geom,$` + strconv.Itoa(len(args)+1) + `) ORDER BY count(*) DESC LIMIT $` + strconv.Itoa(len(args)+2)
+		query = `SELECT source_id,municipality_id,` + category + `,NULL::text,NULL::text,avg(NULLIF(confidence->>'score','')::double precision),sum(CASE WHEN jsonb_typeof(violations)='array' THEN jsonb_array_length(violations) ELSE 0 END)::int,ST_X(ST_Centroid(ST_Collect(geom))),ST_Y(ST_Centroid(ST_Collect(geom))),count(*) FROM public_permits WHERE geom IS NOT NULL` + filter + ` GROUP BY source_id,municipality_id,ST_SnapToGrid(geom,$` + strconv.Itoa(len(args)+1) + `) ORDER BY count(*) DESC LIMIT $` + strconv.Itoa(len(args)+2)
 		args = append(args, aggregateStep)
 	}
 	args = append(args, geographicPointLimit+1)
