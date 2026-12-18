@@ -335,7 +335,7 @@ func processReplayRecord(ctx context.Context, tx pgx.Tx, quality *http.Client, q
 	if !valid {
 		return fmt.Errorf("record has invalid source identity")
 	}
-	body, _ := json.Marshal(map[string]any{"source_id": source.ID, "municipality_id": strings.ToLower(strings.ReplaceAll(source.Municipality, " ", "-")), "source_record_id": recordID, "raw_record": row})
+	body, _ := json.Marshal(map[string]any{"source_id": source.ID, "municipality_id": strings.ToLower(strings.ReplaceAll(source.Municipality, " ", "-")), "source_record_id": recordID, "raw_record": row, "mapping": source.Mapping})
 	if len(body) > 2_000_000 {
 		return errRecordTooLarge
 	}

@@ -76,7 +76,7 @@ func SeedSources(ctx context.Context, databaseURL string, sources []registry.Ent
 		if marshalErr != nil {
 			return marshalErr
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO sources(id,municipality,provider,dataset_id,endpoint,metadata_endpoint,configuration) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET municipality=excluded.municipality,provider=excluded.provider,dataset_id=excluded.dataset_id,endpoint=excluded.endpoint,metadata_endpoint=excluded.metadata_endpoint,configuration=excluded.configuration`, source.ID, source.Municipality, source.Provider, source.DatasetID, source.Endpoint, source.MetadataEndpoint, configuration)
+		_, err = tx.Exec(ctx, `INSERT INTO sources(id,municipality,provider,dataset_id,endpoint,metadata_endpoint,configuration) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET configuration=excluded.configuration WHERE sources.configuration='{}'::jsonb`, source.ID, source.Municipality, source.Provider, source.DatasetID, source.Endpoint, source.MetadataEndpoint, configuration)
 		if err != nil {
 			return err
 		}
@@ -287,7 +287,7 @@ func Ingest(ctx context.Context, source registry.Entry, cfg Config) (result RunR
 					}
 					continue
 				}
-				body, _ := json.Marshal(map[string]any{"source_id": source.ID, "municipality_id": strings.ToLower(strings.ReplaceAll(source.Municipality, " ", "-")), "source_record_id": recordID, "raw_record": row})
+				body, _ := json.Marshal(map[string]any{"source_id": source.ID, "municipality_id": strings.ToLower(strings.ReplaceAll(source.Municipality, " ", "-")), "source_record_id": recordID, "raw_record": row, "mapping": source.Mapping})
 				if len(body) > 2_000_000 {
 					e = recordDeadLetter(ctx, tx, source.ID, runID.String(), rawArtifactID, rowIndex, "quality_payload_too_large")
 					if e == nil {

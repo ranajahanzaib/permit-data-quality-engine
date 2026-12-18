@@ -1,9 +1,17 @@
 "use client";
 import dynamic from "next/dynamic";
 import ReportSnapshots from "./ReportSnapshots";
+import SourceWorkflows from "./SourceWorkflows";
+import PipelineWorkflow from "./PipelineWorkflow";
+import { PermitControls, PermitDiff, permitColumns } from "./PermitWorkflows";
+import QualityWorkflows from "./QualityWorkflows";
+import LineageGraph from "./LineageGraph";
+import { type RegistrySource, workspace } from "./workspace-data";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 type Source = {
+  checkAvailable?: boolean;
+  enabled?: boolean;
   id: string;
   municipality: string;
   region: string;
@@ -328,6 +336,10 @@ export default function Home() {
   const [quality, setQuality] = useState<QualitySummary | null>(null);
   const [replayingRun, setReplayingRun] = useState<string | null>(null);
   const [permitSearch, setPermitSearch] = useState("");
+  const [columns, setColumns] = useState(permitColumns);
+  const [diffPermit, setDiffPermit] = useState<{sourceId: string; recordId: string} | null>(null);
+  const [inspectedRun, setInspectedRun] = useState<string | null>(null);
+  const [sourceRevision, setSourceRevision] = useState(0);
   const [sourceJobs, setSourceJobs] = useState<Record<string, JobSummary>>({});
   const [syncing, setSyncing] = useState<string[]>([]);
   const [sourceSchedules, setSourceSchedules] = useState<
@@ -446,7 +458,20 @@ export default function Home() {
         if (!r.ok) throw new Error("Source registry could not be loaded.");
         return r.json();
       })
-      .then((r) => setSources(r.sources))
+      .then(async (r) => {
+        try {
+          const registry = await workspace<{items: RegistrySource[]}>("sources");
+          const original = new Map<string, Source>(r.sources.map((s: Source) => [s.id, s]));
+          setSources(registry.items.map(s => ({ ...original.get(s.id), ...s,
+            checkAvailable: !!original.get(s.id) && original.get(s.id)?.endpoint === s.endpoint && original.get(s.id)?.metadataEndpoint === s.metadataEndpoint,
+            title: original.get(s.id)?.title || s.datasetId, region: original.get(s.id)?.region || "",
+            country: original.get(s.id)?.country || "", datasetUrl: original.get(s.id)?.datasetUrl || s.endpoint,
+            license: original.get(s.id)?.license || "Not recorded", coverage: original.get(s.id)?.coverage || s.municipality,
+            historicalCoverage: original.get(s.id)?.historicalCoverage || "Not recorded",
+            frequency: original.get(s.id)?.frequency || "Not recorded", incrementalField: original.get(s.id)?.incrementalField || "",
+            notes: original.get(s.id)?.notes || "" })));
+        } catch { setSources(r.sources); }
+      })
       .catch((e) => setError(e.message));
     fetch("/api/operations/overview")
       .then(async (r) => {
@@ -462,7 +487,7 @@ export default function Home() {
     } catch {
       setChecks({});
     }
-  }, [auth?.username]);
+  }, [auth?.username, sourceRevision]);
   useEffect(() => {
     if (!auth) return;
     if (tab === "Data quality")
@@ -747,6 +772,7 @@ export default function Home() {
       return next;
     });
   async function testSource(source: Source) {
+    if (source.checkAvailable === false) return;
     setBusy((v) => [...v, source.id]);
     setError("");
     try {
@@ -805,7 +831,7 @@ export default function Home() {
   const canReview =
     auth?.role === "administrator" || auth?.role === "quality_reviewer";
   const checkAll = async () => {
-    for (const s of sources) await testSource(s);
+    for (const s of sources.filter(s => s.checkAvailable !== false)) await testSource(s);
   };
   const exportRegistry = () => {
     const blob = new Blob(
@@ -1063,6 +1089,7 @@ export default function Home() {
               </div>
             </section>
           )}
+          {tab === "Data sources" && <SourceWorkflows canEdit={canEngineer} onChange={() => setSourceRevision(n => n + 1)} />}
           {(tab === "Overview" || tab === "Data sources") && (
             <>
               <div className="metrics">
@@ -1109,7 +1136,7 @@ export default function Home() {
                     </span>
                   </div>
                   <h2>Municipal connectors</h2>
-                  <p>Six official datasets across four provider APIs</p>
+                  <p>{tab === "Overview" ? "Six official datasets across four provider APIs" : sources.length + " registered datasets across " + new Set(sources.map(s => s.provider)).size + " provider types"}</p>
                 </div>
                 <div className="section-actions">
                   <label className="search">
@@ -1211,7 +1238,8 @@ export default function Home() {
                         </span>
                         <button
                           className="check-button"
-                          disabled={busy.includes(source.id)}
+                          disabled={busy.includes(source.id) || source.checkAvailable === false}
+                          title={source.checkAvailable === false ? "Live checks are available for unchanged bundled sources" : undefined}
                           onClick={() => testSource(source)}
                         >
                           {busy.includes(source.id) ? (
@@ -1263,7 +1291,8 @@ export default function Home() {
                           </button>
                           <button
                             className="primary"
-                            disabled={busy.includes(source.id)}
+                            disabled={busy.includes(source.id) || source.checkAvailable === false}
+                            title={source.checkAvailable === false ? "Live checks are available for unchanged bundled sources" : undefined}
                             onClick={() => testSource(source)}
                           >
                             {busy.includes(source.id)
@@ -1346,6 +1375,7 @@ export default function Home() {
               onInspect={setSelected}
             />
           )}
+          {tab === "Pipeline runs" && inspectedRun && <PipelineWorkflow runId={inspectedRun} onClose={() => setInspectedRun(null)} />}
           {tab === "Pipeline runs" && (
             <section className="operational-table">
               <div className="panel-heading">
@@ -1390,7 +1420,7 @@ export default function Home() {
                     <tbody>
                   {runs.items.filter((run) => dateInRange(run.startedAt, dateRange)).map((run) => (
                         <tr key={run.id}>
-                          <td>{run.sourceId}</td>
+                          <td><button className="text-button" onClick={() => setInspectedRun(run.id)}>{run.sourceId} · Inspect</button></td>
                           <td>{run.state}</td>
                           <td>
                             {run.replayOfRunId
@@ -1444,6 +1474,8 @@ export default function Home() {
           )}
           {tab === "Permit explorer" && (
             <>
+              <PermitControls user={auth?.username || ""} query={permitSearch} setQuery={setPermitSearch} columns={columns} setColumns={setColumns} />
+              {diffPermit && <PermitDiff {...diffPermit} onClose={() => setDiffPermit(null)} />}
               <div className="permit-toolbar">
                 <label className="permit-search">
                   ⌕{" "}
@@ -1470,30 +1502,19 @@ export default function Home() {
                 title="Canonical permit summaries"
                 description="Privacy-limited view; raw source records and personal contact fields are not returned."
                 error={workspaceError}
-                headers={[
-                  "SOURCE",
-                  "MUNICIPALITY",
-                  "PERMIT NUMBER",
-                  "CONFIDENCE",
-                  "VIOLATIONS",
-                  "LAST SEEN",
-                ]}
-                rows={(permits?.items || []).filter((x) => dateInRange(x.lastSeenAt, dateRange)).map((x) => [
-                  x.sourceId,
-                  x.municipalityId,
-                  x.permitNumber || "Unassigned",
-                  x.confidence == null
-                    ? "—"
-                    : `${x.confidence.toFixed(1)} / 100`,
-                  fmt(x.violationCount),
-                  date(x.lastSeenAt),
-                ])}
+                headers={columns.map(c => ({sourceId:"SOURCE", municipalityId:"MUNICIPALITY", permitNumber:"PERMIT NUMBER", confidence:"CONFIDENCE", violationCount:"VIOLATIONS", lastSeenAt:"LAST SEEN"}[c] || c))}
+                rows={(permits?.items || []).filter(x => dateInRange(x.lastSeenAt, dateRange)).map(x => columns.map(c => {
+                  const value = x[c as keyof PermitItem];
+                  return c === "lastSeenAt" ? date(x.lastSeenAt) : c === "confidence" ? x.confidence == null ? "—" : x.confidence.toFixed(1) + " / 100" : value == null ? "—" : String(value);
+                }))}
                 loading={!permits && !workspaceError}
                 more={!!permits?.nextCursor}
                 onMore={() => loadNext("permits")}
+                extraActionLabel="Compare"
+                onExtraAction={(index) => { const x = permits?.items.filter(p => dateInRange(p.lastSeenAt, dateRange))[index]; if (x) setDiffPermit({ sourceId: x.sourceId, recordId: x.sourceRecordId }); }}
                 actionLabel="Trace"
                 onAction={(index) => {
-                  const item = permits?.items[index];
+                  const item = permits?.items.filter(p => dateInRange(p.lastSeenAt, dateRange))[index];
                   if (item) {
                     setLineageSelection({
                       sourceId: item.sourceId,
@@ -1505,6 +1526,7 @@ export default function Home() {
               />
             </>
           )}
+          {tab === "Data quality" && <QualityWorkflows />}
           {tab === "Data quality" && (
             <section className="quality-summary">
               <div className="panel-heading">
@@ -1544,6 +1566,7 @@ export default function Home() {
               )}
             </section>
           )}
+          {tab === "Confidence analysis" && <QualityWorkflows confidence />}
           {tab === "Confidence analysis" && (
             <section className="quality-summary">
               <div className="panel-heading">
@@ -1648,7 +1671,8 @@ export default function Home() {
                 <div className="drawer-actions">
                   <button
                     className="primary"
-                    disabled={busy.includes(selected.id)}
+                    disabled={busy.includes(selected.id) || selected.checkAvailable === false}
+                    title={selected.checkAvailable === false ? "Live checks are available for unchanged bundled sources" : undefined}
                     onClick={() => testSource(selected)}
                   >
                     {busy.includes(selected.id)
@@ -1658,7 +1682,7 @@ export default function Home() {
                   <button
                     className="secondary"
                     disabled={
-                      !canEngineer ||
+                      !canEngineer || selected.enabled === false ||
                       syncing.includes(selected.id) ||
                       sourceJobs[selected.id]?.state === "queued" ||
                       sourceJobs[selected.id]?.state === "running"
@@ -2149,6 +2173,7 @@ function OperationalTable({
   onMore,
   actionLabel,
   onAction,
+  extraActionLabel, onExtraAction,
 }: {
   title: string;
   description: string;
@@ -2160,6 +2185,7 @@ function OperationalTable({
   onMore: () => void;
   actionLabel?: string;
   onAction?: (index: number) => void;
+  extraActionLabel?: string; onExtraAction?: (index: number) => void;
 }) {
   return (
     <section className="operational-table">
@@ -2188,6 +2214,7 @@ function OperationalTable({
                   <th key={h}>{h}</th>
                 ))}
                 {actionLabel && <th>ACTION</th>}
+                {extraActionLabel && <th>COMPARE</th>}
               </tr>
             </thead>
             <tbody>
@@ -2206,6 +2233,7 @@ function OperationalTable({
                       </button>
                     </td>
                   )}
+                  {extraActionLabel && <td><button className="text-button" onClick={() => onExtraAction?.(i)}>{extraActionLabel}</button></td>}
                 </tr>
               ))}
             </tbody>
@@ -2279,6 +2307,7 @@ function LineageView({
           ← Permit explorer
         </button>
       </div>
+      <LineageGraph source={r.sourceId} run={data.processingRun.id} mappings={r.fieldLineage || {}} />
       <div className="lineage-metrics">
         <div>
           <small>CONFIDENCE</small>

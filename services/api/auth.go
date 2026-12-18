@@ -226,6 +226,9 @@ func roleMayAccess(userRole role, method, path string) bool {
 	if method == http.MethodGet || method == http.MethodHead {
 		return true
 	}
+	if method == http.MethodPost && path == "/v1/quality/preview" {
+		return true
+	}
 	if userRole == roleAdministrator {
 		return true
 	}

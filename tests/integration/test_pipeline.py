@@ -69,6 +69,43 @@ class PipelineIntegration(unittest.TestCase):
                     stop(worker)
                 self.assertEqual(request("/v1/schema-reviews?source=" + CHICAGO)["items"][0]["state"], "replayed")
                 self.assertEqual(fixture.query("SELECT count(*) FROM incidents WHERE kind='schema_review' AND status='open'")[0][0], 0)
+
+                # A source created through the API uses its stored mapping in the worker.
+                fixture.drop_permit_column = False
+                provider = json.loads(fixture.registry.read_text())["sources"][0]
+                config = {"id": "custom-city", "municipality": "Custom City", "provider": "Socrata",
+                          "datasetId": "custom", "endpoint": provider["endpoint"],
+                          "metadataEndpoint": provider["metadataEndpoint"], "identityField": "id",
+                          "mapping": {"version": "1", "fields": [
+                              {"source": "permit_", "target": "permit_number", "operator": "trim"},
+                              {"source": "issue_date", "target": "work_description", "operator": "copy"}]}}
+                self.assertTrue(request("/v1/sources", "POST", config)["enabled"])
+                request("/v1/sources/custom-city", "PATCH", {"enabled": False})
+                self.assertFalse(request("/v1/sources/custom-city")["enabled"])
+                request("/v1/sources/custom-city", "PATCH", {"enabled": True})
+                job = request("/v1/sources/custom-city/sync", "POST", {"maxPages": 2, "pageSize": 100})
+                worker = subprocess.Popen([str(fixture.tmp / "ingestion"), "worker", "--registry", str(fixture.registry)],
+                                          env=fixture.env, stdout=subprocess.DEVNULL)
+                try:
+                    for _ in range(300):
+                        state = fixture.query("SELECT state FROM ingestion_jobs WHERE id=%s", (job["id"],))[0][0]
+                        if state in ("succeeded", "failed", "cancelled"):
+                            break
+                        time.sleep(0.1)
+                    self.assertEqual(state, "succeeded")
+                finally:
+                    stop(worker)
+                fields = fixture.query("SELECT record->'fields' FROM canonical_permits WHERE source_id='custom-city' AND source_record_id='1'")[0][0]
+                self.assertEqual(fields["work_description"], "2025-01-01")
+                preview = request("/v1/quality/preview", "POST", {
+                    "source_id": "preview", "municipality_id": "preview", "source_record_id": "sample",
+                    "raw_record": {"permit_number": "P-1", "issuance_date": "2024-01-01", "application_date": "2025-01-01"},
+                    "mapping": {"version": "1", "fields": [
+                        {"source": name, "target": name, "operator": "copy"}
+                        for name in ("permit_number", "issuance_date", "application_date")]}})
+                self.assertIn("date.issue_before_application", [v["rule_id"] for v in preview["violations"]])
+                self.assertEqual(fixture.query("SELECT count(*) FROM canonical_permits WHERE source_id='preview'")[0][0], 0)
+                self.assertTrue(request("/v1/quality/completeness?latest=true")["items"])
             finally:
                 stop(api)
 

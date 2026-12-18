@@ -26,6 +26,9 @@ async function installApi(page: Page) {
   let incidentStatus = "open";
   let scheduleEnabled = false;
   let jobState = "queued";
+  let registry: Record<string, unknown>[] = [{ id: source.id, municipality: source.municipality, provider: source.provider,
+    datasetId: source.datasetId, endpoint: source.endpoint, metadataEndpoint: source.metadataEndpoint,
+    identityField: source.identityField, enabled: true }];
   await page.route("**/api/**", async route => {
     const req = route.request(), url = new URL(req.url()), p = url.pathname;
     const method = req.method();
@@ -36,7 +39,29 @@ async function installApi(page: Page) {
       signedIn = credentials.username === "operator" && credentials.password === "fixture-password";
       body = signedIn ? user : { error: "Invalid credentials" }; status = signedIn ? 200 : 401;
     } else if (p === "/api/auth/logout") { signedIn = false; }
-    else if (p === "/api/sources") body = { sources: [source] };
+    else if (p === "/api/workspaces/sources") {
+      if (method === "POST") { const item = req.postDataJSON(); registry.push(item); body = item; status = 201; }
+      else body = { items: registry };
+    } else if (p.startsWith("/api/workspaces/sources/") && method === "PATCH") {
+      const id = p.split("/").pop(); const patch = req.postDataJSON();
+      registry = registry.map(s => s.id === id ? { ...s, ...patch } : s); body = registry.find(s => s.id === id);
+    } else if (p.endsWith("/stages") || p.endsWith("/logs")) {
+      body = { items: [{ stage: "normalize", sequence: 1, status: "succeeded", startedAt: now, finishedAt: now,
+        durationMs: 25, records: 1, processed: 1, quarantined: 0, at: now, message: "normalize stage succeeded" }] };
+    } else if (p.startsWith("/api/workspaces/permits/") && p.endsWith("/versions")) {
+      body = { items: [{ id: 1, observedAt: now, fields: { permit_number: "P-099" }, contentFingerprint: "old" }] };
+    } else if (p.startsWith("/api/workspaces/permits/")) {
+      body = { ...permit, record: { fields: { permit_number: "P-100" } }, confidence: { score: 85 } };
+    } else if (p === "/api/workspaces/quality/completeness") {
+      body = { items: [{ sourceId: source.id, field: "permit_number", observedAt: now, populated: 1, total: 1, ratio: 1 }] };
+    } else if (p === "/api/workspaces/quality/trends") {
+      body = { items: [{ day: "2026-01-15", runs: 1, succeeded: 1, partial: 0, failed: 0, recordsQuarantined: 0 }] };
+    } else if (p === "/api/workspaces/quality/violations") {
+      body = { items: [{ sourceId: source.id, sourceRecordId: "record-1", permitNumber: "P-100",
+        violation: { rule_id: "date.format", severity: "error", explanation: "Invalid date" } }] };
+    } else if (p === "/api/workspaces/quality/preview") {
+      body = { violations: [], confidence: { score: 90, provenance: 100, completeness: 80, validation: 100 } };
+    } else if (p === "/api/sources") body = { sources: [source] };
     else if (p === "/api/sources/test-city/check") body = { sourceId: source.id, provider: source.provider,
       status: "reachable", observedAt: now, latencyMs: 12, rows: 1, fieldCount: 2, fields: ["id", "permit"] };
     else if (p === "/api/operations/overview") body = { sourceCount: 1, canonicalRecordCount: 1, runCount: 1,

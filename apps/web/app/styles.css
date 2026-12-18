@@ -2839,3 +2839,62 @@ button:disabled {
     align-self: flex-start;
   }
 }
+
+.workflow-panel {
+  border: 1px solid var(--border, #34454b);
+  border-radius: 12px;
+  padding: 20px;
+  margin: 0 0 20px;
+  background: var(--panel, #17252a);
+  color: var(--text, #e4ece9);
+}
+.workflow-head, .workflow-controls, .workflow-controls > label, .mapping-row, .stage-graph, .stage-node-wrap, .column-options {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.workflow-head { justify-content: space-between; margin-bottom: 14px; }
+.workflow-panel label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+.workflow-panel input:not([type=checkbox]):not([type=range]), .workflow-panel select, .workflow-panel textarea {
+  color: inherit; background: transparent; border: 1px solid #66817e; border-radius: 6px; padding: 8px; max-width: 100%;
+}
+.workflow-panel textarea { width: 100%; font-family: monospace; }
+.workflow-panel select option { color: #182825; background: #fff; }
+.workflow-controls > label { align-items: flex-start; flex-direction: column; gap: 5px; }
+.wizard-steps { display: flex; flex-wrap: wrap; list-style: none; padding: 0; gap: 6px; }
+.wizard-steps button, .stage-node, .heatmap button, .pareto button, .trend-bars button, .gantt-row {
+  color: inherit; border: 1px solid #56746e; background: transparent; border-radius: 6px; padding: 8px; cursor: pointer;
+}
+.wizard-steps .on, .stage-node.selected, .heatmap .selected, .diff-changed { outline: 2px solid #43bda0; }
+.wizard > label, .wizard > div, .workflow-panel details { margin: 10px 0; }
+.workflow-controls, .workflow-panel .workflow-controls { margin: 10px 0; }
+.mapping-row { align-items: end; margin: 8px 0; }
+.column-options { border: 1px solid #56746e; border-radius: 6px; margin: 12px 0; }
+.column-options label { flex-direction: row; align-items: center; }
+.review-list div, .diff-panes > div > div { display: grid; grid-template-columns: minmax(100px, 1fr) 2fr; gap: 8px; padding: 7px; overflow-wrap: anywhere; }
+.review-list dd { margin: 0; }
+.diff-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.diff-panes > div { border: 1px solid #56746e; padding: 10px; border-radius: 8px; }
+.stage-node { display: grid; gap: 5px; text-align: left; }
+.gantt-row { display: grid; grid-template-columns: minmax(85px, 1fr) 3fr 65px; align-items: center; width: 100%; margin: 3px 0; text-align: left; gap: 8px; }
+.gantt-track { display: block; background: #56746e44; height: 12px; border-radius: 4px; }
+.gantt-track i { display: block; height: 100%; background: #43bda0; border-radius: 4px; }
+.log-list pre { overflow: auto; }
+.workflow-detail { padding: 12px; border-left: 3px solid #43bda0; }
+.heatmap { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 5px; }
+.heatmap button, .pareto button { display: grid; text-align: left; gap: 4px; }
+.trend-bars { display: flex; align-items: end; gap: 4px; min-height: 130px; }
+.trend-bars button { display: flex; flex: 1; flex-direction: column; justify-content: end; align-items: center; min-width: 24px; height: 130px; padding: 3px; }
+.trend-bars i, .pareto i { display: block; background: #43bda0; border-radius: 3px; }
+.trend-bars i { width: 75%; }
+.pareto button { width: 100%; margin: 3px 0; grid-template-columns: 1fr 2fr 85px; align-items: center; }
+.pareto i { min-height: 12px; }
+.lineage-graph { width: 100%; height: 380px; border: 1px solid #56746e; border-radius: 8px; cursor: grab; }
+.lineage-graph text { font-size: 11px; }
+.lineage-graph g[role=button] { cursor: pointer; }
+@media (max-width: 700px) {
+  .workflow-panel { padding: 12px; }
+  .diff-panes { grid-template-columns: 1fr; }
+  .pareto button { grid-template-columns: 1fr; }
+}
