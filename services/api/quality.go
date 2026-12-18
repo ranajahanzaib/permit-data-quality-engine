@@ -25,7 +25,7 @@ func (s *server) qualityViolations(w http.ResponseWriter, r *http.Request) {
 		'municipalityId',p.municipality_id,'permitNumber',p.permit_number,'violation',v)
 		FROM public_permits p CROSS JOIN LATERAL jsonb_array_elements(p.violations) v
 		WHERE ($1='' OR p.source_id=$1) AND ($2='' OR v->>'severity'=$2)
-		ORDER BY p.source_id,p.source_record_id,v->>'rule_id' LIMIT $3`, source, severity, limit)
+		ORDER BY p.last_seen_at DESC,p.source_id,p.source_record_id,v->>'rule_id' LIMIT $3`, source, severity, limit)
 	if err != nil {
 		writeError(w, 503, "quality violations unavailable")
 		return
@@ -64,10 +64,19 @@ func (s *server) qualityCompleteness(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	latest := r.URL.Query().Get("latest")
+	if latest != "" && latest != "true" {
+		writeError(w, 400, "invalid latest filter")
+		return
+	}
+	table := "source_field_completeness_snapshots"
+	if latest == "true" {
+		table = "(SELECT DISTINCT ON (source_id,field_name) * FROM source_field_completeness_snapshots ORDER BY source_id,field_name,observed_at DESC,id DESC) snapshots"
+	}
 	rows, err := s.db.Query(ctx, `SELECT jsonb_build_object('sourceId',source_id,'field',field_name,
 		'observedAt',observed_at,'populated',populated,'total',total,
 		'ratio',CASE WHEN total=0 THEN NULL ELSE populated::double precision/total END,'runId',run_id)
-		FROM source_field_completeness_snapshots WHERE ($1='' OR source_id=$1)
+		FROM `+table+` WHERE ($1='' OR source_id=$1)
 		ORDER BY observed_at DESC,id DESC LIMIT $2`, source, limit)
 	if err != nil {
 		writeError(w, 503, "quality completeness unavailable")

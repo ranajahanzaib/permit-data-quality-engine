@@ -14,16 +14,17 @@ type Registry struct {
 	Sources []Entry `json:"sources"`
 }
 type Entry struct {
-	ID                string  `json:"id"`
-	Municipality      string  `json:"municipality"`
-	Provider          string  `json:"provider"`
-	DatasetID         string  `json:"datasetId"`
-	Endpoint          string  `json:"endpoint"`
-	MetadataEndpoint  string  `json:"metadataEndpoint"`
-	IdentityField     string  `json:"identityField"`
-	CSVResourceURL    string  `json:"csvResourceUrl"`
-	CSVIdentityField  string  `json:"csvIdentityField"`
-	RequestsPerSecond float64 `json:"requestsPerSecond"`
+	ID                string          `json:"id"`
+	Municipality      string          `json:"municipality"`
+	Provider          string          `json:"provider"`
+	DatasetID         string          `json:"datasetId"`
+	Endpoint          string          `json:"endpoint"`
+	MetadataEndpoint  string          `json:"metadataEndpoint"`
+	IdentityField     string          `json:"identityField"`
+	CSVResourceURL    string          `json:"csvResourceUrl"`
+	CSVIdentityField  string          `json:"csvIdentityField"`
+	Mapping           json.RawMessage `json:"mapping,omitempty"`
+	RequestsPerSecond float64         `json:"requestsPerSecond"`
 }
 
 func (e Entry) ConnectorSource() connectors.Source {

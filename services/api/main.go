@@ -239,6 +239,7 @@ func main() {
 	mux.HandleFunc("GET /v1/permits/export.csv", s.exportPermitsCSV)
 	mux.HandleFunc("GET /v1/lineage/{sourceID}/{recordID}", s.recordLineage)
 	mux.HandleFunc("GET /v1/quality/summary", s.qualitySummary)
+	mux.HandleFunc("POST /v1/quality/preview", s.previewQuality)
 	mux.HandleFunc("GET /v1/quality/violations", s.qualityViolations)
 	mux.HandleFunc("GET /v1/quality/completeness", s.qualityCompleteness)
 	mux.HandleFunc("GET /v1/quality/trends", s.qualityTrends)

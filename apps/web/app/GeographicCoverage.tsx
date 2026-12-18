@@ -1,5 +1,6 @@
 "use client";
 
+import SpatialLayers from "./SpatialLayers";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -56,6 +57,7 @@ const modes: Array<[MapMode, string]> = [
   ["coordinate-quality", "Coordinate quality"],
   ["source-coverage", "Source coverage"],
 ];
+const EMPTY_POINTS: GeoPoint[] = [];
 const palette = [
   "#46c7a5",
   "#81b8eb",
@@ -159,6 +161,7 @@ export default function GeographicCoverage() {
   const [mode, setMode] = useState<MapMode>("record-density");
   const [refresh, setRefresh] = useState(0);
   const [mapReady, setMapReady] = useState(false);
+  const [spatialLayer, setSpatialLayer] = useState<"map" | "points" | "cells">("points");
   const mapElement = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const bboxRef = useRef("");
@@ -425,11 +428,12 @@ export default function GeographicCoverage() {
               feature.geometry.type !== "Point"
             )
               return;
+            const center = feature.geometry.coordinates as [number, number];
             source
               .getClusterExpansionZoom(Number(clusterId))
               .then((zoom) =>
                 map?.easeTo({
-                  center: feature.geometry.coordinates as [number, number],
+                  center,
                   zoom,
                 }),
               )
@@ -676,6 +680,12 @@ export default function GeographicCoverage() {
               </small>
             </div>
             <label>
+              Spatial layer
+              <select value={spatialLayer} onChange={e => setSpatialLayer(e.target.value as typeof spatialLayer)}>
+                <option value="points">Deck points</option><option value="cells">Deck cells</option><option value="map">Map clusters</option>
+              </select>
+            </label>
+            <label>
               Map mode
               <select
                 value={mode}
@@ -700,6 +710,7 @@ export default function GeographicCoverage() {
                 not rendered any circles or clusters. Try refreshing the map.
               </p>
             )}
+          <SpatialLayers map={mapRef.current} ready={mapReady} points={data?.points || EMPTY_POINTS} layer={spatialLayer} zoom={zoom} mode={mode} />
           <div className="geo-map-shell">
             <div className="geo-map-canvas" ref={mapElement} />
             {loading && (
@@ -725,6 +736,7 @@ export default function GeographicCoverage() {
               browser.
             </p>
           )}
+          {spatialLayer === "cells" && <p className="geo-map-note">Deck cells show approximate footprints centered on returned locations. At high zoom, individual records may be represented.</p>}
           <p className="geo-map-note">
             Points are drawn at provider supplied coordinates only. This map
             does not geocode permit addresses.

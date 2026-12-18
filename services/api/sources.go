@@ -23,16 +23,17 @@ type sourceRecord struct {
 }
 
 type sourceConfiguration struct {
-	ID                string  `json:"id"`
-	Municipality      string  `json:"municipality"`
-	Provider          string  `json:"provider"`
-	DatasetID         string  `json:"datasetId"`
-	Endpoint          string  `json:"endpoint"`
-	MetadataEndpoint  string  `json:"metadataEndpoint"`
-	IdentityField     string  `json:"identityField"`
-	CSVResourceURL    string  `json:"csvResourceUrl,omitempty"`
-	CSVIdentityField  string  `json:"csvIdentityField,omitempty"`
-	RequestsPerSecond float64 `json:"requestsPerSecond,omitempty"`
+	ID                string          `json:"id"`
+	Municipality      string          `json:"municipality"`
+	Provider          string          `json:"provider"`
+	DatasetID         string          `json:"datasetId"`
+	Endpoint          string          `json:"endpoint"`
+	MetadataEndpoint  string          `json:"metadataEndpoint"`
+	IdentityField     string          `json:"identityField"`
+	CSVResourceURL    string          `json:"csvResourceUrl,omitempty"`
+	CSVIdentityField  string          `json:"csvIdentityField,omitempty"`
+	Mapping           json.RawMessage `json:"mapping,omitempty"`
+	RequestsPerSecond float64         `json:"requestsPerSecond,omitempty"`
 }
 
 type sourceRequest struct {
@@ -41,16 +42,17 @@ type sourceRequest struct {
 }
 
 type sourcePatch struct {
-	Municipality      *string  `json:"municipality,omitempty"`
-	Provider          *string  `json:"provider,omitempty"`
-	DatasetID         *string  `json:"datasetId,omitempty"`
-	Endpoint          *string  `json:"endpoint,omitempty"`
-	MetadataEndpoint  *string  `json:"metadataEndpoint,omitempty"`
-	IdentityField     *string  `json:"identityField,omitempty"`
-	CSVResourceURL    *string  `json:"csvResourceUrl,omitempty"`
-	CSVIdentityField  *string  `json:"csvIdentityField,omitempty"`
-	RequestsPerSecond *float64 `json:"requestsPerSecond,omitempty"`
-	Enabled           *bool    `json:"enabled,omitempty"`
+	Municipality      *string         `json:"municipality,omitempty"`
+	Provider          *string         `json:"provider,omitempty"`
+	DatasetID         *string         `json:"datasetId,omitempty"`
+	Endpoint          *string         `json:"endpoint,omitempty"`
+	MetadataEndpoint  *string         `json:"metadataEndpoint,omitempty"`
+	IdentityField     *string         `json:"identityField,omitempty"`
+	CSVResourceURL    *string         `json:"csvResourceUrl,omitempty"`
+	CSVIdentityField  *string         `json:"csvIdentityField,omitempty"`
+	Mapping           json.RawMessage `json:"mapping,omitempty"`
+	RequestsPerSecond *float64        `json:"requestsPerSecond,omitempty"`
+	Enabled           *bool           `json:"enabled,omitempty"`
 }
 
 func (s *server) listSources(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +126,10 @@ func (s *server) createSource(w http.ResponseWriter, r *http.Request) {
 		enabled = *request.Enabled
 	}
 	item := sourceRecord{sourceConfiguration: request.sourceConfiguration, Enabled: enabled}
+	if len(item.Mapping) == 0 || string(item.Mapping) == "null" {
+		writeError(w, 400, "a field mapping is required for new sources")
+		return
+	}
 	if err := validateSource(item.sourceConfiguration); err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -234,6 +240,9 @@ func applySourcePatch(item *sourceRecord, patch sourcePatch) {
 	if patch.CSVIdentityField != nil {
 		item.CSVIdentityField = *patch.CSVIdentityField
 	}
+	if patch.Mapping != nil {
+		item.Mapping = patch.Mapping
+	}
 	if patch.RequestsPerSecond != nil {
 		item.RequestsPerSecond = *patch.RequestsPerSecond
 	}
@@ -257,6 +266,31 @@ func validateSource(source sourceConfiguration) error {
 	if (source.CSVResourceURL == "") != (source.CSVIdentityField == "") ||
 		(source.CSVResourceURL != "" && source.Provider != "CKAN") {
 		return errors.New("CSV fallback requires a CKAN source, resource URL and identity field")
+	}
+	if len(source.Mapping) > 0 {
+		var mapping struct {
+			Version string `json:"version"`
+			Fields  []struct {
+				Source   string `json:"source"`
+				Target   string `json:"target"`
+				Operator string `json:"operator"`
+			} `json:"fields"`
+		}
+		if json.Unmarshal(source.Mapping, &mapping) != nil || mapping.Version == "" || len(mapping.Fields) == 0 || len(mapping.Fields) > 100 {
+			return errors.New("mapping requires a version and between 1 and 100 fields")
+		}
+		seen := map[string]bool{}
+		targets := map[string]bool{}
+		for _, target := range strings.Fields("permit_number parent_permit_number original_permit_type permit_category original_status standardized_status work_description building_use construction_activity application_date issuance_date expiration_date completion_date source_modified_at original_address normalized_address street_number street_name unit municipality administrative_region postal_code country parcel_identifier latitude longitude declared_valuation currency permit_fee valuation_type") {
+			targets[target] = true
+		}
+		operators := map[string]bool{"copy": true, "trim": true, "normalize_whitespace": true, "uppercase": true, "date_only": true, "decimal_string": true, "currency_usd": true, "currency_cad": true}
+		for _, f := range mapping.Fields {
+			if strings.TrimSpace(f.Source) == "" || !targets[f.Target] || seen[f.Target] || !operators[f.Operator] {
+				return errors.New("invalid or duplicate mapping field")
+			}
+			seen[f.Target] = true
+		}
 	}
 	switch source.Provider {
 	case "Socrata", "ArcGIS REST", "CARTO", "CKAN":

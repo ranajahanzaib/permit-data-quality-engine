@@ -2723,6 +2723,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/quality/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Evaluate an isolated sample without storing or publishing it */
+        post: operations["previewQuality"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/quality/completeness": {
         parameters: {
             query?: never;
@@ -2779,6 +2796,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        FieldMappingConfig: {
+            version: string;
+            fields: {
+                source: string;
+                target: string;
+                /** @enum {string} */
+                operator: "copy" | "trim" | "normalize_whitespace" | "uppercase" | "date_only" | "decimal_string" | "currency_usd" | "currency_cad";
+            }[];
+        };
         SourceConfiguration: {
             id: string;
             municipality: string;
@@ -2790,6 +2816,7 @@ export interface components {
             /** Format: uri */
             metadataEndpoint: string;
             identityField: string;
+            mapping?: components["schemas"]["FieldMappingConfig"];
             /** Format: uri */
             csvResourceUrl?: string;
             csvIdentityField?: string;
@@ -3107,6 +3134,7 @@ export interface operations {
                     /** Format: uri */
                     metadataEndpoint?: string;
                     identityField?: string;
+                    mapping?: components["schemas"]["FieldMappingConfig"];
                     /** Format: uri */
                     csvResourceUrl?: string;
                     csvIdentityField?: string;
@@ -3399,11 +3427,63 @@ export interface operations {
             };
         };
     };
+    previewQuality: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    source_id: string;
+                    municipality_id: string;
+                    source_record_id: string;
+                    raw_record: {
+                        [key: string]: unknown;
+                    };
+                    mapping: components["schemas"]["FieldMappingConfig"];
+                    validation_policy?: {
+                        [key: string]: unknown;
+                    };
+                    confidence_profile?: {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Normalized record */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid sample or profile */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Quality service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     getQualityCompleteness: {
         parameters: {
             query?: {
                 source?: string;
                 limit?: number;
+                /** @description Return the latest observation per source and field */
+                latest?: boolean;
             };
             header?: never;
             path?: never;
